@@ -11,6 +11,7 @@ pub struct OwnershipSummary {
     pub mutable_bindings: HashSet<String>,
     pub raw_pointer_symbols: Vec<RawPointerFinding>,
     pub escape_findings: Vec<EscapeFinding>,
+    pub loop_continue_findings: Vec<LoopContinueFinding>,
     pub virtual_methods: Vec<String>,
 }
 
@@ -28,11 +29,19 @@ pub struct EscapeFinding {
     pub span: Option<SourceSpan>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LoopContinueFinding {
+    pub symbol: String,
+    pub reason: String,
+    pub span: Option<SourceSpan>,
+}
+
 pub fn analyze(module: &IrModule) -> OwnershipSummary {
     let mut summary = OwnershipSummary {
         mutable_bindings: HashSet::new(),
         raw_pointer_symbols: Vec::new(),
         escape_findings: Vec::new(),
+        loop_continue_findings: Vec::new(),
         virtual_methods: Vec::new(),
     };
     for item in &module.items {
@@ -79,6 +88,7 @@ fn visit_item(item: &IrItem, summary: &mut OwnershipSummary) {
 struct FunctionScope {
     local_bindings: HashSet<String>,
     local_addr_aliases: HashSet<String>,
+    in_for_with_step: bool,
 }
 
 fn visit_function(func: &IrFunction, summary: &mut OwnershipSummary) {
@@ -88,6 +98,7 @@ fn visit_function(func: &IrFunction, summary: &mut OwnershipSummary) {
     let mut fn_scope = FunctionScope {
         local_bindings: HashSet::new(),
         local_addr_aliases: HashSet::new(),
+        in_for_with_step: false,
     };
     for p in &func.params {
         if p.ty.pointer_depth > 0 {
@@ -146,15 +157,25 @@ fn visit_stmt(
                 visit_expr(e, summary);
             }
         }
-        IrStmt::Return(Some(e)) => {
+        IrStmt::Return { expr: Some(e), span } => {
             if let Some(target) = local_addr_target(e, fn_scope) {
                 summary.escape_findings.push(EscapeFinding {
                     symbol: format!("{scope}::{target}"),
                     reason: "Returning address or reference to a stack-local binding creates a dangling borrow in Rust.".into(),
-                    span: None,
+                    span: span.clone(),
                 });
             }
             visit_expr(e, summary);
+        }
+        IrStmt::Return { expr: None, .. } | IrStmt::Break | IrStmt::Unsupported { .. } => {}
+        IrStmt::Continue { span } => {
+            if fn_scope.in_for_with_step {
+                summary.loop_continue_findings.push(LoopContinueFinding {
+                    symbol: scope.to_string(),
+                    reason: "continue inside a lowered C++ for-loop with a step expression would skip the step update in a while-loop lowering.".into(),
+                    span: span.clone(),
+                });
+            }
         }
         IrStmt::Expr(e) => visit_expr(e, summary),
         IrStmt::If { cond, then_branch, else_branch } => {
@@ -166,7 +187,10 @@ fn visit_stmt(
         }
         IrStmt::While { cond, body } => {
             visit_expr(cond, summary);
+            let prev = fn_scope.in_for_with_step;
+            fn_scope.in_for_with_step = false;
             visit_stmt(body, scope, fn_scope, summary);
+            fn_scope.in_for_with_step = prev;
         }
         IrStmt::For { init, cond, step, body } => {
             if let Some(i) = init {
@@ -175,12 +199,14 @@ fn visit_stmt(
             if let Some(c) = cond {
                 visit_expr(c, summary);
             }
+            let prev = fn_scope.in_for_with_step;
+            fn_scope.in_for_with_step = step.is_some();
             visit_stmt(body, scope, fn_scope, summary);
+            fn_scope.in_for_with_step = prev;
             if let Some(st) = step {
                 visit_expr(st, summary);
             }
         }
-        IrStmt::Return(None) | IrStmt::Break | IrStmt::Continue | IrStmt::Unsupported { .. } => {}
     }
 }
 

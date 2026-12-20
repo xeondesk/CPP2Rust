@@ -61,13 +61,13 @@ pub struct IrFunction {
 pub enum IrStmt {
     Block(Vec<IrStmt>),
     VarDecl { name: String, ty: TypeRef, init: Option<IrExpr>, span: Option<SourceSpan> },
-    Return(Option<IrExpr>),
+    Return { expr: Option<IrExpr>, span: Option<SourceSpan> },
     If { cond: IrExpr, then_branch: Box<IrStmt>, else_branch: Option<Box<IrStmt>> },
     While { cond: IrExpr, body: Box<IrStmt> },
     For { init: Option<Box<IrStmt>>, cond: Option<IrExpr>, step: Option<IrExpr>, body: Box<IrStmt> },
     Expr(IrExpr),
     Break,
-    Continue,
+    Continue { span: Option<SourceSpan> },
     Unsupported { node_kind: String, reason: String, span: Option<SourceSpan> },
 }
 
@@ -237,7 +237,10 @@ fn lower_stmt(stmt: &AstStmt, unsupported: &mut Vec<UnsupportedRecord>) -> IrStm
             init: stmt.init.as_ref().map(|e| lower_expr(e, unsupported)),
             span: stmt.span.clone(),
         },
-        "return" => IrStmt::Return(stmt.expr.as_ref().map(|e| lower_expr(e, unsupported))),
+        "return" => IrStmt::Return {
+            expr: stmt.expr.as_ref().map(|e| lower_expr(e, unsupported)),
+            span: stmt.span.clone(),
+        },
         "if" => IrStmt::If {
             cond: stmt
                 .cond
@@ -298,7 +301,9 @@ fn lower_stmt(stmt: &AstStmt, unsupported: &mut Vec<UnsupportedRecord>) -> IrStm
                 }),
         ),
         "break" => IrStmt::Break,
-        "continue" => IrStmt::Continue,
+        "continue" => IrStmt::Continue {
+            span: stmt.span.clone(),
+        },
         _ => {
             let node_kind = stmt.node_kind.clone().unwrap_or_else(|| stmt.kind.clone());
             let reason = stmt

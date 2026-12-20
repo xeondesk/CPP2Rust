@@ -29,6 +29,7 @@ pub struct ConversionReport {
     pub unsupported_count: usize,
     pub raw_pointer_count: usize,
     pub escape_finding_count: usize,
+    pub loop_continue_finding_count: usize,
     pub unsafe_blocks_emitted: usize,
     pub diagnostics: Vec<String>,
 }
@@ -52,11 +53,15 @@ pub fn generate_project(
     for esc in &ownership.escape_findings {
         diagnostics.push(format!("ESCAPE [{}]: {}", esc.symbol, esc.reason));
     }
+    for lc in &ownership.loop_continue_findings {
+        diagnostics.push(format!("LOOP_CONTINUE [{}]: {}", lc.symbol, lc.reason));
+    }
 
     let blocked = mode == ConversionMode::Strict
         && (!module.unsupported.is_empty()
             || !ownership.raw_pointer_symbols.is_empty()
-            || !ownership.escape_findings.is_empty());
+            || !ownership.escape_findings.is_empty()
+            || !ownership.loop_continue_findings.is_empty());
 
     let report = ConversionReport {
         schema_version: SCHEMA_VERSION.into(),
@@ -67,6 +72,7 @@ pub fn generate_project(
         unsupported_count: module.unsupported.len(),
         raw_pointer_count: ownership.raw_pointer_symbols.len(),
         escape_finding_count: ownership.escape_findings.len(),
+        loop_continue_finding_count: ownership.loop_continue_findings.len(),
         unsafe_blocks_emitted: unsafe_blocks,
         diagnostics,
     };
@@ -322,10 +328,10 @@ fn emit_stmt(
                 None => out.push_str(&format!("{pad}let {mut_kw}{name}{ty_ann};\n")),
             }
         }
-        IrStmt::Return(Some(e)) => {
+        IrStmt::Return { expr: Some(e), .. } => {
             out.push_str(&format!("{pad}return {};\n", emit_expr(e, mode, unsafe_blocks)));
         }
-        IrStmt::Return(None) => out.push_str(&format!("{pad}return;\n")),
+        IrStmt::Return { expr: None, .. } => out.push_str(&format!("{pad}return;\n")),
         IrStmt::If { cond, then_branch, else_branch } => {
             out.push_str(&format!("{pad}if {} {{\n", emit_expr(cond, mode, unsafe_blocks)));
             emit_stmt(then_branch, ownership, mode, target_triple, indent + 1, out, unsafe_blocks);
@@ -364,7 +370,7 @@ fn emit_stmt(
         }
         IrStmt::Expr(e) => out.push_str(&format!("{pad}{};\n", emit_expr(e, mode, unsafe_blocks))),
         IrStmt::Break => out.push_str(&format!("{pad}break;\n")),
-        IrStmt::Continue => out.push_str(&format!("{pad}continue;\n")),
+        IrStmt::Continue { .. } => out.push_str(&format!("{pad}continue;\n")),
         IrStmt::Unsupported { node_kind, reason, .. } => {
             out.push_str(&format!("{pad}unimplemented!(\"cpp2rust unsupported {node_kind}: {reason}\");\n"));
         }

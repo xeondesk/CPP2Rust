@@ -5,6 +5,7 @@ import {
   FolderOpen,
   Menu,
   Play,
+  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -19,6 +20,12 @@ import { RustCrateView } from './components/RustCrateView';
 import { EXAMPLE_PRESETS } from './compiler/examples';
 import { TARGET_SPECS } from './compiler/targets';
 import { useCompilerWorker } from './compiler/useCompilerWorker';
+import {
+  clearWorkspaceState,
+  isPresetModified,
+  loadWorkspaceState,
+  saveWorkspaceState,
+} from './utils/workspaceStorage';
 import type {
   ConversionMode,
   CppStandard,
@@ -49,17 +56,27 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const [presetId, setPresetId] = useState(EXAMPLE_PRESETS[0].id);
-  const [files, setFiles] = useState<ProjectFile[]>(EXAMPLE_PRESETS[0].files);
-  const [activeFilePath, setActiveFilePath] = useState(EXAMPLE_PRESETS[0].files[0].path);
-  const [options, setOptions] = useState<TranspilerOptions>({
-    ...DEFAULT_OPTIONS,
-    projectName: EXAMPLE_PRESETS[0].id,
-  });
+  const [initialWorkspace] = useState(() =>
+    loadWorkspaceState({ ...DEFAULT_OPTIONS, projectName: EXAMPLE_PRESETS[0].id })
+  );
+
+  const [presetId, setPresetId] = useState(initialWorkspace?.presetId ?? EXAMPLE_PRESETS[0].id);
+  const [files, setFiles] = useState<ProjectFile[]>(
+    initialWorkspace?.files ?? EXAMPLE_PRESETS[0].files
+  );
+  const [activeFilePath, setActiveFilePath] = useState(
+    initialWorkspace?.activeFilePath ?? EXAMPLE_PRESETS[0].files[0].path
+  );
+  const [options, setOptions] = useState<TranspilerOptions>(
+    initialWorkspace?.options ?? {
+      ...DEFAULT_OPTIONS,
+      projectName: EXAMPLE_PRESETS[0].id,
+    }
+  );
 
   const { report, isCompiling, usingWorker, runPipeline } = useCompilerWorker(
-    EXAMPLE_PRESETS[0].files,
-    { ...DEFAULT_OPTIONS, projectName: EXAMPLE_PRESETS[0].id }
+    initialWorkspace?.files ?? EXAMPLE_PRESETS[0].files,
+    initialWorkspace?.options ?? { ...DEFAULT_OPTIONS, projectName: EXAMPLE_PRESETS[0].id }
   );
 
   const [activeOutPath, setActiveOutPath] = useState<string>('src/main.rs');
@@ -76,10 +93,23 @@ export default function App() {
   const [diffReport, setDiffReport] = useState<DifferentialReport | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
-  const [stderrPolicy, setStderrPolicy] = useState<StderrPolicy>('strict');
-  const [stdinValue, setStdinValue] = useState('');
+  const [stderrPolicy, setStderrPolicy] = useState<StderrPolicy>(
+    initialWorkspace?.stderrPolicy ?? 'strict'
+  );
+  const [stdinValue, setStdinValue] = useState(initialWorkspace?.stdinValue ?? '');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    saveWorkspaceState({
+      presetId,
+      files,
+      activeFilePath,
+      options,
+      stderrPolicy,
+      stdinValue,
+    });
+  }, [presetId, files, activeFilePath, options, stderrPolicy, stdinValue]);
 
   useEffect(() => {
     fetch('/api/toolchain')
@@ -130,6 +160,13 @@ export default function App() {
     executeTranspile(cloned, nextOpts);
     setSidebarOpen(false);
   };
+
+  const handleResetPreset = () => {
+    clearWorkspaceState();
+    handleSelectPreset(presetId);
+  };
+
+  const presetModified = useMemo(() => isPresetModified(presetId, files), [presetId, files]);
 
   const handleUpdateFileContent = (content: string) => {
     setFiles((prev) => prev.map((f) => (f.path === activeFilePath ? { ...f, content } : f)));
@@ -224,7 +261,12 @@ export default function App() {
   );
 
   const activeOutputFile = useMemo(
-    () => report.generatedFiles.find((f) => f.path === activeOutPath) ?? report.generatedFiles[0],
+    () =>
+      report.generatedFiles.find((f) => f.path === activeOutPath) ??
+      report.generatedFiles.find((f) => f.path === 'src/main.rs') ??
+      report.generatedFiles.find((f) => f.path === 'src/lib.rs') ??
+      report.generatedFiles.find((f) => f.kind === 'rust') ??
+      report.generatedFiles[0],
     [report.generatedFiles, activeOutPath]
   );
 
@@ -344,9 +386,22 @@ export default function App() {
             >
               {/* Presets */}
               <div className="space-y-1.5">
-                <label htmlFor="preset-select" className="block text-xs font-semibold text-slate-900">
-                  C++ Project Preset
-                </label>
+                <div className="flex items-center justify-between">
+                  <label htmlFor="preset-select" className="block text-xs font-semibold text-slate-900">
+                    C++ Project Preset
+                  </label>
+                  {presetModified && (
+                    <button
+                      type="button"
+                      onClick={handleResetPreset}
+                      title="Discard local edits and restore preset files"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#c2410c] hover:underline"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                </div>
                 <select
                   id="preset-select"
                   value={presetId}

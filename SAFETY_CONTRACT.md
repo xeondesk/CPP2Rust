@@ -26,7 +26,7 @@ CPP2Rust does **not** formally prove:
 - Absence of undefined behavior (UB) in the original C++ program (e.g., signed integer overflow, strict aliasing violations, uninitialized reads).
 - Complete lifetime inference across multi-function call graphs or heap-allocated cyclic graphs (native escape analysis currently covers direct local `&x`, `&x.field`, and single-hop local pointer/reference aliases within a function).
 - Thread-safety / data-race freedom of translated concurrent C++ programs beyond Rust's standard `Send`/`Sync` compile-time checks.
-- Equivalence of `continue` semantics when lowering non-canonical C++ `for` loops to `while` in the native v1.0 emitter; engineers should inspect generated loops containing `continue`.
+- Equivalence of `continue` semantics when lowering non-canonical C++ `for` loops to `while` in `safe`/`compat` modes (the native analyzer now flags these as `LOOP_CONTINUE` with source spans and **blocks** them in `strict` mode so step updates cannot be silently skipped).
 
 ## 4. Engine Separation
 

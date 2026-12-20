@@ -290,3 +290,37 @@ export function createRateLimiter(maxPerWindow: number, windowMs: number) {
     return { allowed: true, retryAfterSec: 0 };
   };
 }
+
+export interface VerifyAuditInput {
+  timestamp?: string;
+  clientIp: string;
+  outcome: 'disabled' | 'unauthorized' | 'rate_limited' | 'busy' | 'invalid_payload' | 'executed' | 'error';
+  httpStatus: number;
+  fileCount?: number;
+  totalBytes?: number;
+  verdict?: string;
+  stderrPolicy?: StderrPolicy;
+  durationMs?: number;
+}
+
+export function formatAuditLogEntry(input: VerifyAuditInput): string {
+  const clientHash = crypto
+    .createHash('sha256')
+    .update(input.clientIp || 'unknown')
+    .digest('hex')
+    .slice(0, 12);
+
+  return JSON.stringify({
+    event: 'cpp2rust.verify.audit',
+    ts: input.timestamp ?? new Date().toISOString(),
+    clientHash,
+    outcome: input.outcome,
+    httpStatus: input.httpStatus,
+    fileCount: input.fileCount ?? 0,
+    totalBytes: input.totalBytes ?? 0,
+    stderrPolicy: input.stderrPolicy ?? null,
+    verdict: input.verdict ?? null,
+    durationMs: typeof input.durationMs === 'number' ? Math.round(input.durationMs) : 0,
+  });
+}
+

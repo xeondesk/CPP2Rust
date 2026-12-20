@@ -20,6 +20,7 @@ import {
   createRateLimiter,
   detectAiPackagesInManifest,
   evaluateDifferentialVerdict,
+  formatAuditLogEntry,
   isConfinedPath,
   validateDifferentialPayload,
   verifyBearerToken,
@@ -200,8 +201,8 @@ const WORKSPACE_DESCRIPTIONS: Record<string, string> = {
   'crates/cpp2rust-cli/src/main.rs': 'CLI entry point with Strict Mode blocking',
   'crates/cpp2rust-cli/src/lib.rs': 'Crate root and unit tests',
   'crates/cpp2rust-cli/src/protocol.rs': 'Typed v1.0 Clang AST JSON parser & validator',
-  'crates/cpp2rust-cli/src/ir.rs': 'Recursive IR lowering preserving params, fields, and bodies',
-  'crates/cpp2rust-cli/src/ownership.rs': 'Conservative mutability and raw-pointer analyzer',
+  'crates/cpp2rust-cli/src/ir.rs': 'Recursive IR lowering preserving params, fields, for-loops, and spans',
+  'crates/cpp2rust-cli/src/ownership.rs': 'Conservative mutability, raw-pointer, local-escape, and for-continue analyzer',
   'crates/cpp2rust-cli/src/codegen.rs': 'Rust AST/source code generator honoring selected edition',
   'crates/cpp2rust-cli/src/verify.rs': 'Differential comparison honoring strict/ignore stderr policy',
   'scripts/install.sh': 'Offline build script for Cargo CLI and Clang bridge',
@@ -527,7 +528,11 @@ async function startServer() {
   });
 
   app.post('/api/verify/differential', async (req, res) => {
+    const reqStart = performance.now();
+    const clientIp = req.ip || 'unknown';
+
     if (!isDifferentialEnabled()) {
+      console.log(formatAuditLogEntry({ clientIp, outcome: 'disabled', httpStatus: 403 }));
       res.status(403).json({
         error:
           'Differential code execution is disabled by default for host safety. Set CPP2RUST_ENABLE_DIFFERENTIAL=true on a trusted local workstation to opt in.',
@@ -540,29 +545,35 @@ async function startServer() {
 
     const expectedToken = getVerifyToken();
     if (!verifyBearerToken(req.header('authorization'), expectedToken)) {
+      console.log(formatAuditLogEntry({ clientIp, outcome: 'unauthorized', httpStatus: 401 }));
       res.status(401).json({ error: 'Valid Bearer token required (CPP2RUST_VERIFY_TOKEN).' });
       return;
     }
 
-    const clientIp = req.ip || 'unknown';
     const rl = rateLimitVerify(clientIp);
     if (!rl.allowed) {
+      console.log(formatAuditLogEntry({ clientIp, outcome: 'rate_limited', httpStatus: 429 }));
       res.setHeader('Retry-After', String(rl.retryAfterSec));
       res.status(429).json({ error: `Rate limit exceeded. Retry in ${rl.retryAfterSec}s.` });
       return;
     }
 
     if (activeVerifyCount >= MAX_CONCURRENT_VERIFY) {
+      console.log(formatAuditLogEntry({ clientIp, outcome: 'busy', httpStatus: 429 }));
       res.status(429).json({ error: 'Differential verifier is busy. Please retry shortly.' });
       return;
     }
 
     const validation = validateDifferentialPayload(req.body);
     if (!validation.ok) {
+      console.log(
+        formatAuditLogEntry({ clientIp, outcome: 'invalid_payload', httpStatus: validation.status })
+      );
       res.status(validation.status).json({ error: validation.error });
       return;
     }
 
+    const totalBytes = validation.files.reduce((sum, f) => sum + Buffer.byteLength(f.content, 'utf8'), 0);
     activeVerifyCount++;
     try {
       const report = await runDifferentialCheck(
@@ -574,8 +585,31 @@ async function startServer() {
         validation.stderrPolicy,
         validation.stdin
       );
+      console.log(
+        formatAuditLogEntry({
+          clientIp,
+          outcome: 'executed',
+          httpStatus: 200,
+          fileCount: validation.files.length,
+          totalBytes,
+          stderrPolicy: validation.stderrPolicy,
+          verdict: report.verdict,
+          durationMs: performance.now() - reqStart,
+        })
+      );
       res.json(report);
     } catch (err) {
+      console.log(
+        formatAuditLogEntry({
+          clientIp,
+          outcome: 'error',
+          httpStatus: 500,
+          fileCount: validation.files.length,
+          totalBytes,
+          stderrPolicy: validation.stderrPolicy,
+          durationMs: performance.now() - reqStart,
+        })
+      );
       res.status(500).json({ error: err instanceof Error ? err.message : 'Verification error' });
     } finally {
       activeVerifyCount--;

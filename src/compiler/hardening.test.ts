@@ -6,11 +6,14 @@ import {
   createRateLimiter,
   detectAiPackagesInManifest,
   evaluateDifferentialVerdict,
+  formatAuditLogEntry,
   isConfinedPath,
   validateDifferentialPayload,
   verifyBearerToken,
 } from '../serverSecurity.ts';
+import { isPresetModified, parsePersistedWorkspace } from '../utils/workspaceStorage.ts';
 import { discoverProject, parseCommandLine, parseCompileCommandsDocument } from './discovery.ts';
+import { EXAMPLE_PRESETS } from './examples.ts';
 import { runCpp2RustPipeline } from './pipeline.ts';
 import { COMPILER_PROTOCOL_VERSION, type TranspilerOptions } from './types.ts';
 
@@ -331,5 +334,121 @@ test('tests/fixtures/ast_v1_sample.json conforms to native/schemas/clang_ast_v1.
     }
   }
   assert.ok(sawForStmt, 'sample AST should exercise the new for statement node');
+});
+
+test('workspace persistence validator rejects corrupt/oversized payloads and detects preset edits', () => {
+  assert.equal(parsePersistedWorkspace(null, baseOpts), null);
+  assert.equal(parsePersistedWorkspace('{not-json', baseOpts), null);
+  assert.equal(parsePersistedWorkspace(JSON.stringify({ version: 2, files: [] }), baseOpts), null);
+  assert.equal(
+    parsePersistedWorkspace(
+      JSON.stringify({ version: 1, files: [{ path: 'a.cpp', content: 'x'.repeat(260 * 1024) }] }),
+      baseOpts
+    ),
+    null
+  );
+
+  const validRaw = JSON.stringify({
+    version: 1,
+    presetId: 'unknown-preset',
+    files: [{ path: 'custom.cpp', content: 'int main() { return 0; }' }],
+    activeFilePath: 'missing.cpp',
+    options: { mode: 'strict', target: 'bad-target', cppStandard: 'c++17', edition: '2021', dryRun: true },
+    stderrPolicy: 'ignore',
+    stdinValue: '42',
+  });
+  const parsed = parsePersistedWorkspace(validRaw, baseOpts);
+  assert.ok(parsed);
+  assert.equal(parsed.presetId, EXAMPLE_PRESETS[0].id);
+  assert.equal(parsed.activeFilePath, 'custom.cpp');
+  assert.equal(parsed.options.mode, 'strict');
+  assert.equal(parsed.options.target, baseOpts.target);
+  assert.equal(parsed.options.cppStandard, 'c++17');
+  assert.equal(parsed.options.edition, '2021');
+  assert.equal(parsed.options.dryRun, true);
+  assert.equal(parsed.stderrPolicy, 'ignore');
+  assert.equal(parsed.stdinValue, '42');
+
+  const preset = EXAMPLE_PRESETS[0];
+  assert.equal(isPresetModified(preset.id, preset.files), false);
+  assert.equal(
+    isPresetModified(preset.id, [{ path: preset.files[0].path, content: `${preset.files[0].content}\n// edit` }]),
+    true
+  );
+});
+
+test('audit log entry hashes client IP and never emits raw source code', () => {
+  const line = formatAuditLogEntry({
+    timestamp: '2026-12-20T00:00:00.000Z',
+    clientIp: '203.0.113.42',
+    outcome: 'executed',
+    httpStatus: 200,
+    fileCount: 2,
+    totalBytes: 512,
+    stderrPolicy: 'strict',
+    verdict: 'EQUIVALENT',
+    durationMs: 123.7,
+  });
+  assert.ok(!line.includes('203.0.113.42'));
+  const entry = JSON.parse(line);
+  assert.equal(entry.event, 'cpp2rust.verify.audit');
+  assert.equal(entry.clientHash.length, 12);
+  assert.equal(entry.outcome, 'executed');
+  assert.equal(entry.httpStatus, 200);
+  assert.equal(entry.fileCount, 2);
+  assert.equal(entry.totalBytes, 512);
+  assert.equal(entry.durationMs, 124);
+  assert.equal(entry.verdict, 'EQUIVALENT');
+});
+
+test('fuzz boundary suite never crashes and enforces Strict Mode + byte-identical determinism', () => {
+  const adversarialSamples = [
+    '',
+    '   \n\t\n  ',
+    '/* unterminated block comment',
+    'const char* s = "unterminated string literal',
+    '{{{{{{{{{{}}}}}}}}}}',
+    'for (;;',
+    'template <typename T, typename U = int> struct S { T x; ',
+    'int f(int a, ) { return a + ; }',
+    '@@@ $$$ ### %%% ^^^',
+    'namespace A { namespace B { class C { virtual void m() = 0; }; } }',
+    'int main() { int x = 1; return x; } /* trailing',
+    'struct P { int x; int y; };\n'.repeat(20),
+    '1234567890123456789012345678901234567890ULL',
+    '\u0000\u0001\u0002 int ok() { return 1; }',
+  ];
+
+  // Deterministic LCG synthetic token fuzzer
+  let seed = 0x5f3759df;
+  const vocab = ['int', 'struct', 'return', 'for', 'while', 'if', '{', '}', '(', ')', ';', '*', '&', '++', '+', '=', '"s"', '/*', '*/', '@@@', 'goto'];
+  for (let i = 0; i < 20; i++) {
+    let snippet = '';
+    for (let j = 0; j < 18; j++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      snippet += vocab[seed % vocab.length] + (j % 5 === 0 ? '\n' : ' ');
+    }
+    adversarialSamples.push(snippet);
+  }
+
+  for (let idx = 0; idx < adversarialSamples.length; idx++) {
+    const content = adversarialSamples[idx];
+    const files = [{ path: `fuzz_${idx}.cpp`, content }];
+
+    const strictA = runCpp2RustPipeline(files, { ...baseOpts, mode: 'strict' });
+    const strictB = runCpp2RustPipeline(files, { ...baseOpts, mode: 'strict' });
+
+    if (strictA.stats.skippedTokens > 0 || strictA.parseRecoveries.length > 0) {
+      assert.equal(strictA.blockedByStrictMode, true, `sample ${idx} skipped tokens without blocking`);
+      assert.equal(strictA.generatedFiles.length, 0, `sample ${idx} emitted files in Strict Mode after skip`);
+    }
+
+    assert.equal(strictA.overallStatus, strictB.overallStatus, `non-deterministic status on sample ${idx}`);
+    assert.deepEqual(
+      strictA.generatedFiles.map((f) => [f.path, f.content]),
+      strictB.generatedFiles.map((f) => [f.path, f.content]),
+      `non-deterministic output on sample ${idx}`
+    );
+  }
 });
 

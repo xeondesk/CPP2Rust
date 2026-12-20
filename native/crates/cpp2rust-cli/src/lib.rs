@@ -185,4 +185,44 @@ mod tests {
         assert_eq!(report.escape_finding_count, 1);
         assert!(artifacts.is_empty());
     }
+
+    #[test]
+    fn strict_mode_blocks_continue_in_lowered_for_loop() {
+        let ast = r#"{
+          "schemaVersion": "1.0",
+          "producer": "unit-test",
+          "targetTriple": "x86_64-unknown-linux-gnu",
+          "workingDirectory": ".",
+          "arguments": [],
+          "diagnostics": [],
+          "translationUnits": [{
+            "sourceFile": "src/skip.cpp",
+            "declarations": [{
+              "kind": "function",
+              "name": "skip_odd",
+              "returnType": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false },
+              "params": [{ "name": "n", "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false } }],
+              "body": {
+                "kind": "block",
+                "stmts": [{
+                  "kind": "for",
+                  "forInit": { "kind": "varDecl", "name": "i", "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false }, "init": { "kind": "intLiteral", "text": "0" } },
+                  "cond": { "kind": "binary", "op": "<", "left": { "kind": "ident", "text": "i" }, "right": { "kind": "ident", "text": "n" } },
+                  "forStep": { "kind": "unary", "op": "++", "operand": { "kind": "ident", "text": "i" } },
+                  "body": { "kind": "block", "stmts": [{ "kind": "continue", "span": { "file": "src/skip.cpp", "line": 4, "column": 5 } }] }
+                }]
+              }
+            }]
+          }]
+        }"#;
+        let doc = parse_ast_document(ast).expect("valid AST v1.0");
+        let ir = lower_document(&doc);
+        let ownership = analyze(&ir[0]);
+        assert_eq!(ownership.loop_continue_findings.len(), 1);
+        assert_eq!(ownership.loop_continue_findings[0].span.as_ref().unwrap().line, 4);
+        let (artifacts, report) = generate_project("skip_pkg", "2024", ConversionMode::Strict, &ir[0], &ownership);
+        assert!(report.blocked);
+        assert_eq!(report.loop_continue_finding_count, 1);
+        assert!(artifacts.is_empty());
+    }
 }
