@@ -25,8 +25,9 @@ import type {
   DifferentialReport,
   ProjectFile,
   RustEdition,
+  StderrPolicy,
   TargetTriple,
-  ToolchainEntry,
+  ToolchainResponse,
   TranspilerOptions,
 } from './compiler/types';
 
@@ -67,10 +68,11 @@ export default function App() {
   const [newFileName, setNewFileName] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
 
-  const [toolchain, setToolchain] = useState<ToolchainEntry[]>([]);
+  const [toolchainMeta, setToolchainMeta] = useState<ToolchainResponse | null>(null);
   const [diffReport, setDiffReport] = useState<DifferentialReport | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
+  const [stderrPolicy, setStderrPolicy] = useState<StderrPolicy>('strict');
   const [stdinValue, setStdinValue] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -79,7 +81,7 @@ export default function App() {
     fetch('/api/toolchain')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data?.tools && Array.isArray(data.tools)) setToolchain(data.tools);
+        if (data?.tools && Array.isArray(data.tools)) setToolchainMeta(data as ToolchainResponse);
       })
       .catch(() => {
         // Offline / server unavailable
@@ -175,13 +177,19 @@ export default function App() {
       const rustEntry =
         fresh.generatedFiles.find((f) => f.path === 'src/main.rs') ??
         fresh.generatedFiles.find((f) => f.kind === 'rust');
+      const rustFiles = fresh.generatedFiles
+        .filter((f) => f.kind === 'rust' || f.kind === 'cargo')
+        .map((f) => ({ path: f.path, content: f.content }));
       const res = await fetch('/api/verify/differential', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           files,
           rustCode: rustEntry?.content ?? '',
+          rustFiles,
           cppStandard: options.cppStandard,
+          rustEdition: options.edition,
+          stderrPolicy,
           stdin: stdinValue,
         }),
       });
@@ -561,7 +569,17 @@ export default function App() {
                     {report.overallStatus}
                   </span>
                   <span className="text-slate-300" aria-hidden="true">·</span>
-                  <span className="text-slate-700">100% deterministic, zero AI</span>
+                  <span className="text-slate-700">
+                    Experimental browser preview (schema v{report.protocolVersion})
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setView('crate')}
+                    className="text-[#c2410c] hover:underline font-medium"
+                  >
+                    Canonical native/ crate
+                  </button>
                   <span className="text-slate-300" aria-hidden="true">·</span>
                   <span className="text-slate-600 font-mono tabular-nums">
                     {report.graph.buildConfig.detectedSystem}
@@ -572,7 +590,7 @@ export default function App() {
                   </span>
                 </div>
                 <div className="text-slate-500 font-mono tabular-nums">
-                  {report.stats.linesCpp} C++ LOC · {report.stats.linesRust} Rust LOC · {report.stats.unsafeBlocks} unsafe
+                  {report.stats.linesCpp} C++ LOC · {report.stats.linesRust} Rust LOC · {report.stats.unsafeBlocks} unsafe · {report.stats.skippedTokens} skipped
                 </div>
               </div>
 
@@ -619,6 +637,10 @@ export default function App() {
                 diffReport={diffReport}
                 diffLoading={diffLoading}
                 diffError={diffError}
+                differentialEnabled={toolchainMeta?.differentialExecutionEnabled ?? false}
+                differentialAuthRequired={toolchainMeta?.differentialAuthRequired ?? false}
+                stderrPolicy={stderrPolicy}
+                onStderrPolicyChange={setStderrPolicy}
                 stdinValue={stdinValue}
                 onStdinChange={setStdinValue}
                 onRunDifferential={handleRunDifferential}
@@ -627,7 +649,7 @@ export default function App() {
           </div>
         )}
 
-        {view === 'pipeline' && <PipelineView report={report} toolchain={toolchain} />}
+        {view === 'pipeline' && <PipelineView report={report} toolchainMeta={toolchainMeta} />}
         {view === 'library' && <LibraryMapView />}
         {view === 'crate' && <RustCrateView />}
       </main>

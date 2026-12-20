@@ -1,9 +1,9 @@
 import { AlertTriangle, CheckCircle2, MinusCircle, Terminal, XCircle } from 'lucide-react';
-import type { PipelineReport, StageStatus, ToolchainEntry } from '../compiler/types';
+import type { PipelineReport, StageStatus, ToolchainResponse } from '../compiler/types';
 
 interface PipelineViewProps {
   report: PipelineReport;
-  toolchain: ToolchainEntry[];
+  toolchainMeta: ToolchainResponse | null;
 }
 
 function StatusBadgeText({ status }: { status: StageStatus }) {
@@ -39,7 +39,7 @@ function StatusBadgeText({ status }: { status: StageStatus }) {
   );
 }
 
-export function PipelineView({ report, toolchain }: PipelineViewProps) {
+export function PipelineView({ report, toolchainMeta }: PipelineViewProps) {
   const nodes = report.graph.files.filter((f) => f.kind === 'source' || f.kind === 'header');
   const nodePositions = new Map<string, { x: number; y: number }>();
   const cols = Math.max(1, Math.min(4, nodes.length));
@@ -49,6 +49,7 @@ export function PipelineView({ report, toolchain }: PipelineViewProps) {
     nodePositions.set(n.path, { x: 110 + col * 210, y: 52 + row * 82 });
   });
   const svgHeight = Math.max(120, (Math.ceil(nodes.length / cols) || 1) * 86 + 24);
+  const toolchain = toolchainMeta?.tools ?? [];
 
   return (
     <div className="max-w-[1200px] mx-auto px-6 py-8 space-y-8">
@@ -58,7 +59,7 @@ export function PipelineView({ report, toolchain }: PipelineViewProps) {
             Compiler Pipeline Trace
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Deterministic, 100% AI-free execution across {report.stages.length} stages for{' '}
+            Experimental browser preview (schema v{report.protocolVersion}) across {report.stages.length} stages for{' '}
             <span className="font-mono text-slate-900">{report.projectName}</span>
           </p>
         </div>
@@ -72,11 +73,12 @@ export function PipelineView({ report, toolchain }: PipelineViewProps) {
       </div>
 
       {/* KPI summary strip */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         {[
           { label: 'Files processed', value: report.stats.filesProcessed },
           { label: 'Artifacts generated', value: report.stats.filesGenerated },
           { label: 'Functions translated', value: report.stats.functionsTranslated },
+          { label: 'Skipped tokens', value: report.stats.skippedTokens },
           { label: 'Unsupported constructs', value: report.stats.unsupportedCount },
         ].map((k) => (
           <div key={k.label} className="bg-white border border-slate-200 rounded-lg px-4 py-3.5">
@@ -195,12 +197,34 @@ export function PipelineView({ report, toolchain }: PipelineViewProps) {
         </div>
       </section>
 
-      {/* Real Host Toolchain Table */}
+      {/* Dynamic Manifest & Host Toolchain Audit */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">Detected host environment toolchain</h2>
-          <span className="text-xs text-slate-500">Live probe via /api/toolchain (zero mocked statuses)</span>
+          <h2 className="text-sm font-semibold text-slate-900">Detected host environment &amp; manifest audit</h2>
+          <span className="text-xs text-slate-500">
+            Live probe via /api/toolchain · schema v{toolchainMeta?.protocolVersion ?? report.protocolVersion}
+          </span>
         </div>
+
+        <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/50 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+          <span>
+            AI packages in <span className="font-mono">package.json</span>:{' '}
+            <strong className={toolchainMeta?.aiDependencies ? 'text-red-700' : 'text-emerald-700'}>
+              {toolchainMeta === null
+                ? 'Checking...'
+                : toolchainMeta.aiDependencies
+                  ? toolchainMeta.aiPackagesFound.join(', ')
+                  : 'None detected (verified dynamically)'}
+            </strong>
+          </span>
+          <span>
+            Differential execution:{' '}
+            <strong className={toolchainMeta?.differentialExecutionEnabled ? 'text-amber-700' : 'text-emerald-700'}>
+              {toolchainMeta?.differentialExecutionEnabled ? 'Enabled (opt-in)' : 'Disabled by default'}
+            </strong>
+          </span>
+        </div>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>

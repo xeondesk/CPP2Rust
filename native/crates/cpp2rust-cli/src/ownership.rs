@@ -1,0 +1,154 @@
+//! Conservative mutability, ownership, and unsafe-boundary analysis.
+//! Replaces previous no-op stubs with concrete diagnostics and mutable-binding inference.
+
+use crate::ir::{IrExpr, IrFunction, IrItem, IrModule, IrStmt};
+use crate::protocol::SourceSpan;
+use serde::Serialize;
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnershipSummary {
+    pub mutable_bindings: HashSet<String>,
+    pub raw_pointer_symbols: Vec<RawPointerFinding>,
+    pub virtual_methods: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RawPointerFinding {
+    pub symbol: String,
+    pub reason: String,
+    pub span: Option<SourceSpan>,
+}
+
+pub fn analyze(module: &IrModule) -> OwnershipSummary {
+    let mut summary = OwnershipSummary {
+        mutable_bindings: HashSet::new(),
+        raw_pointer_symbols: Vec::new(),
+        virtual_methods: Vec::new(),
+    };
+    for item in &module.items {
+        visit_item(item, &mut summary);
+    }
+    summary
+}
+
+fn visit_item(item: &IrItem, summary: &mut OwnershipSummary) {
+    match item {
+        IrItem::Namespace { items, .. } => {
+            for child in items {
+                visit_item(child, summary);
+            }
+        }
+        IrItem::Struct { fields, methods, name } => {
+            for f in fields {
+                if f.ty.pointer_depth > 0 {
+                    summary.raw_pointer_symbols.push(RawPointerFinding {
+                        symbol: format!("{name}::{}", f.name),
+                        reason: "Raw pointer field requires lifetime-safe borrow or Box/Option ownership.".into(),
+                        span: f.span.clone(),
+                    });
+                }
+            }
+            for m in methods {
+                visit_function(m, summary);
+            }
+        }
+        IrItem::Function(f) => visit_function(f, summary),
+        IrItem::GlobalVar { name, ty, span, .. } => {
+            if ty.pointer_depth > 0 {
+                summary.raw_pointer_symbols.push(RawPointerFinding {
+                    symbol: name.clone(),
+                    reason: "Global raw pointer requires explicit synchronization and ownership design.".into(),
+                    span: span.clone(),
+                });
+            }
+        }
+        IrItem::Enum { .. } => {}
+    }
+}
+
+fn visit_function(func: &IrFunction, summary: &mut OwnershipSummary) {
+    if func.is_virtual {
+        summary.virtual_methods.push(func.name.clone());
+    }
+    for p in &func.params {
+        if p.ty.pointer_depth > 0 {
+            summary.raw_pointer_symbols.push(RawPointerFinding {
+                symbol: format!("{}::{}", func.name, p.name),
+                reason: "Raw pointer parameter requires unsafe dereference or borrow conversion.".into(),
+                span: p.span.clone(),
+            });
+        }
+    }
+    if let Some(stmts) = &func.body {
+        for s in stmts {
+            visit_stmt(s, &func.name, summary);
+        }
+    }
+}
+
+fn visit_stmt(stmt: &IrStmt, scope: &str, summary: &mut OwnershipSummary) {
+    match stmt {
+        IrStmt::Block(stmts) => stmts.iter().for_each(|s| visit_stmt(s, scope, summary)),
+        IrStmt::VarDecl { name, ty, init, span } => {
+            if ty.pointer_depth > 0 {
+                summary.raw_pointer_symbols.push(RawPointerFinding {
+                    symbol: format!("{scope}::{name}"),
+                    reason: "Local raw pointer binding requires manual ownership verification.".into(),
+                    span: span.clone(),
+                });
+            }
+            if let Some(e) = init {
+                visit_expr(e, summary);
+            }
+        }
+        IrStmt::Return(Some(e)) | IrStmt::Expr(e) => visit_expr(e, summary),
+        IrStmt::If { cond, then_branch, else_branch } => {
+            visit_expr(cond, summary);
+            visit_stmt(then_branch, scope, summary);
+            if let Some(el) = else_branch {
+                visit_stmt(el, scope, summary);
+            }
+        }
+        IrStmt::While { cond, body } => {
+            visit_expr(cond, summary);
+            visit_stmt(body, scope, summary);
+        }
+        IrStmt::Return(None) | IrStmt::Break | IrStmt::Continue | IrStmt::Unsupported { .. } => {}
+    }
+}
+
+fn visit_expr(expr: &IrExpr, summary: &mut OwnershipSummary) {
+    match expr {
+        IrExpr::Binary { op, left, right } => {
+            if matches!(
+                op.as_str(),
+                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+            ) {
+                if let IrExpr::Ident(name) = left.as_ref() {
+                    summary.mutable_bindings.insert(name.clone());
+                }
+            }
+            visit_expr(left, summary);
+            visit_expr(right, summary);
+        }
+        IrExpr::Unary { op, operand } => {
+            if matches!(op.as_str(), "++" | "--") {
+                if let IrExpr::Ident(name) = operand.as_ref() {
+                    summary.mutable_bindings.insert(name.clone());
+                }
+            }
+            visit_expr(operand, summary);
+        }
+        IrExpr::Call { callee, args } => {
+            visit_expr(callee, summary);
+            args.iter().for_each(|a| visit_expr(a, summary));
+        }
+        IrExpr::Member { object, .. } => visit_expr(object, summary),
+        IrExpr::Index { object, index } => {
+            visit_expr(object, summary);
+            visit_expr(index, summary);
+        }
+        IrExpr::Literal { .. } | IrExpr::Ident(_) | IrExpr::Unsupported { .. } => {}
+    }
+}

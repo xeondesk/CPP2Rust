@@ -1,0 +1,340 @@
+## 1. Executive assessment
+
+CPP2Rust has a useful workbench concept and a meaningful amount of prototype compiler code: project discovery, preprocessing, a C++ lexer/parser, an intermediate representation, symbol resolution, type/ownership diagnostics, Rust code generation, a pipeline inspector, and a differential-test UI.
+
+However, the repository is **not yet a production-ready C++→Rust transpiler**. The current implementation has two separate compiler paths with different levels of maturity:
+
+1. **Browser workbench:** a TypeScript implementation that runs a custom lexer, recursive-descent parser, IR, analysis, and Rust code generator in the browser.
+2. **Downloadable native CLI:** a Rust workspace embedded as string literals in `src/compiler/rustRepoBundle.ts`. Its Clang frontend and pipeline are scaffolding, and the current IR lowering, ownership analysis, and translation stages are incomplete.
+
+The most urgent issue is security: the Express verification endpoint compiles and executes submitted C++ and generated Rust programs on the server host. The server binds to `0.0.0.0`, and no authentication or execution sandbox is visible in the inspected server code. **Do not expose this endpoint to untrusted users on a public deployment until execution isolation and abuse controls are implemented.**
+
+The second major issue is compiler correctness. The native Rust CLI currently emits empty struct definitions and no-op functions, while its ownership analysis returns a default empty report. The browser pipeline is more developed, but it is a hand-written partial C++ parser rather than a compiler frontend backed by Clang's semantic AST. The current differential checker also has correctness blind spots, including ignoring stderr when deciding equivalence and compiling only a single Rust source file using a fixed Rust edition.
+
+**Recommended direction:** establish one canonical native compiler core, use Clang/LibTooling for C++ parsing and semantic information, build a typed and source-mapped IR, implement conservative type/ownership lowering, and make the UI a client of that core. Until that core passes a real regression corpus, describe the project as an experimental transpiler prototype and advertise only the verified supported subset.
+
+## 2. Current architecture observed
+
+```text
+React + Vite workbench
+  ├─ Project files / compiler options / code panes
+  ├─ TypeScript compiler pipeline (runs in browser)
+  │    ├─ Project discovery
+  │    ├─ Custom preprocessor
+  │    ├─ Custom C++ lexer + recursive-descent parser
+  │    ├─ C++ AST → IR + validation
+  │    ├─ Symbol / scope resolution
+  │    ├─ Type, ownership, and safety diagnostics
+  │    ├─ IR → Rust AST
+  │    └─ Rust source + Cargo manifest generation
+  └─ Express server
+       ├─ Toolchain probes
+       ├─ Differential verification endpoint (g++ / rustc)
+       └─ Download endpoint for embedded native Rust workspace
+
+Embedded native workspace (stored inside a TypeScript source file)
+  ├─ Rust CLI entrypoint
+  ├─ Clang JSON AST frontend
+  ├─ Minimal IR lowering
+  ├─ Primitive type mapper
+  ├─ Ownership analysis placeholder
+  ├─ Rust translator placeholder
+  ├─ Cargo validation
+  └─ Clang LibTooling bridge source
+```
+
+This creates two implementations of the compiler pipeline. They are not yet a single source of truth: the browser uses its own C++ parser and translator, while the downloaded CLI uses Clang JSON AST but has much simpler lowering and translation logic.
+
+## 3. Priority findings
+
+### P0 — Critical: untrusted code execution is not isolated
+
+**Evidence:** `server.ts` accepts C++ files and Rust source, writes them into a temporary directory, invokes `g++`, invokes `rustc`, and executes both resulting binaries. It sets timeouts and output-buffer limits, but those are not an OS security boundary. The Express server listens on `0.0.0.0`. No authentication, queue limit, per-user rate limit, container/VM sandbox, memory limit, PID limit, network restriction, or syscall policy is visible in the inspected code.
+
+**Risk:** a caller who can reach `/api/verify/differential` can submit arbitrary native code for execution under the server process's OS identity. A timeout does not prevent filesystem access, network access, process creation, or resource abuse before termination.
+
+**Required changes:**
+- Disable the public differential endpoint by default until isolated execution is available.
+- Run each job in a disposable rootless container or VM with no host mounts, no credentials, no network, read-only base filesystem, and a dedicated writable temporary directory.
+- Apply CPU, memory, process-count, file-size, and wall-clock quotas; kill the complete process tree on timeout.
+- Add authentication, request-size limits, concurrency limits, rate limiting, and audit logging.
+- Validate filenames, reject duplicates and unsupported file types, and enforce a total project-size limit in addition to per-file limits.
+
+**Acceptance criteria:** a malicious test program cannot read host secrets, reach the network, persist files, spawn unbounded processes, or exceed configured resource quotas. A test suite verifies that every job runs in a fresh isolated environment.
+
+### P1 — Blocker: native CLI translation is a scaffold, not a semantic transpiler
+
+**Evidence:** the Rust sources are embedded in `src/compiler/rustRepoBundle.ts`. Its `ir::lower_and_validate` only collects top-level `FunctionDecl` and `CXXRecordDecl` names; function parameter lists are set to empty and struct fields are set to empty. `analysis::ownership::analyze` returns `OwnershipReport::default()`. `translator::translate_and_emit` emits empty structs and functions with empty bodies. This means the downloadable CLI can discard program behavior rather than translate it.
+
+**Required changes:**
+- Promote the generated workspace into a real, versioned Rust workspace in the repository (for example, `crates/cpp2rust-cli`, `crates/cpp2rust-ir`, and `clang_bridge/`).
+- Remove the embedded-source-of-truth approach; generate downloadable archives from the actual checked-in build artifacts or source tree.
+- Lower full Clang declarations and statements into a typed IR: parameter and field types, function bodies, expressions, control flow, class members, templates, namespaces, source spans, and translation-unit relationships.
+- Replace the placeholder ownership analyzer with a real conservative analysis, or reject constructs it cannot prove safe.
+- Replace the stub translator with typed Rust AST generation and explicit diagnostics for unsupported semantics.
+
+**Acceptance criteria:** the native CLI translates a curated set of real C++ programs into Rust that preserves observable behavior; generated projects compile with `cargo check` and run in automated tests. No function may be silently replaced by an empty body.
+
+### P1 — Blocker: two compiler implementations will drift
+
+**Evidence:** `src/compiler/pipeline.ts` runs a custom TypeScript preprocessor, lexer, parser, IR, analyzer, and translator directly in the browser. The downloadable Rust CLI has a separate Clang-based frontend and separate Rust implementations of IR, analysis, and translation.
+
+**Risk:** fixes to a C++ feature, type rule, diagnostic, ABI rule, or ownership decision can land in one implementation but not the other. The UI can therefore demonstrate behavior that the native CLI does not have.
+
+**Required changes:**
+- Make the native compiler core the canonical implementation.
+- Keep the browser as a workbench and visualization layer that calls the compiler service or a WebAssembly build of the same core.
+- If a lightweight browser parser remains, label it explicitly as an editor preview, never as the authoritative translation result.
+- Version the compiler protocol and keep structured diagnostics, generated files, and feature support consistent across all frontends.
+
+**Acceptance criteria:** the same input project and options produce the same diagnostics, IR summary, and generated Rust regardless of whether invoked through CLI, server, or UI.
+
+### P1 — Blocker: the native Clang-to-IR boundary is incomplete
+
+**Evidence:** the embedded Clang frontend invokes `clang++ -Xclang -ast-dump=json -fsyntax-only`, but the IR lowerer only scans the root AST's immediate `inner` entries. It does not recursively lower function bodies, parameters, nested declarations, or record fields. A separate `clang_bridge` visitor emits newline-separated JSON records, while the Rust frontend shown does not invoke that bridge and expects one JSON value from Clang's AST dump.
+
+**Required changes:**
+- Choose one stable AST contract: Clang's JSON AST dump or a versioned bridge schema. Do not mix JSONL output with a single-document JSON parser.
+- Prefer a tested Clang LibTooling bridge with explicit serialization for the AST constructs the translator supports.
+- Preserve compilation database context: working directory, argument vector, include paths, macros, language standard, target triple, sysroot, and relevant compiler flags.
+- Add schema-version checks and diagnostics for unsupported AST node kinds.
+
+**Acceptance criteria:** fixtures for functions, classes, nested namespaces, templates, lambdas, overloads, headers, macros, and multiple translation units produce complete and stable IR snapshots.
+
+### P1 — High: browser parser recovery can allow incomplete translations
+
+**Evidence:** the TypeScript parser reports unexpected top-level tokens as warnings and skips them. The pipeline's strict-mode generation gate blocks only diagnostics with severity `error`. Consequently, syntax that the custom parser does not understand can be skipped while code generation continues.
+
+**Risk:** generated Rust may compile while omitting source constructs, producing a semantically incorrect result that looks successful.
+
+**Required changes:**
+- Make unknown or unparsed syntax a blocking error in strict mode.
+- Track parse recovery and skipped token ranges explicitly in the report.
+- Never emit a success/equivalence label when an input construct was dropped.
+- Add parser conformance tests and a feature-support matrix tied to actual test coverage.
+
+**Acceptance criteria:** every unsupported construct is either translated with a regression test or produces a blocking diagnostic with a source location; strict mode never emits output after silently dropping syntax.
+
+### P1 — High: differential verification can report false equivalence
+
+**Evidence:** the server computes `stderrMatch` but the verdict is decided using only exit-code and stdout equality. It compiles only the selected Rust source string as `main.rs`, uses `rustc --edition 2021` regardless of the user's selected edition, and does not compile the complete generated Cargo project. The C++ verification command also does not faithfully replay the project's complete compilation database and link configuration.
+
+**Risk:** the checker can label programs equivalent despite different stderr, or fail/behave differently from the original build because modules, dependencies, edition, defines, and compiler flags are missing.
+
+**Required changes:**
+- Compile the complete generated project using its generated `Cargo.toml` and selected edition (`cargo check` / `cargo build`).
+- Compile the C++ baseline using parsed `compile_commands.json` entries, including working directory and argument array, and preserve link flags.
+- Make the equivalence policy explicit and include exit status, stdout, stderr, and stdin behavior. If stderr is intentionally ignored, say so in the UI and report.
+- Include multi-file and dependency-aware fixtures; support timeouts and resource limits inside the sandbox.
+- Call the result “equivalent for the supplied test inputs,” not proof of full program equivalence.
+
+**Acceptance criteria:** tests with stderr-only differences, Rust 2024, multiple Rust modules, external C++ dependencies, non-default defines, and multiple translation units all produce correct, reproducible verdicts.
+
+### P1 — High: ownership and safety claims exceed the evidence
+
+**Evidence:** the browser's ownership and safety logic is heuristic and based on syntax/mutation patterns. Raw-pointer arguments are marked for manual review or unsafe-scoped treatment in some modes. The native ownership analyzer is a no-op. No sound lifetime, aliasing, escape, points-to, or concurrency analysis is implemented in the embedded native core.
+
+**Risk:** “safe” or “strict” labels can be misunderstood as a formal guarantee that generated code is memory-safe and behavior-preserving.
+
+**Required changes:**
+- Define the safety contract for each mode (`strict`, `safe`, `compat`) precisely.
+- Implement conservative alias, escape, nullability, lifetime, mutability, and thread-sharing analyses before claiming safe translation.
+- Fail closed for unsupported pointer arithmetic, type punning, lifetime escape, exception/RAII interactions, and concurrency constructs until handled.
+- Count and report every generated `unsafe` block with source mapping and an explanation.
+- Add a dedicated unsafe-code audit step using Rust tooling and explicit policy checks.
+
+**Acceptance criteria:** documentation states exactly what each mode guarantees; strict mode emits no unreviewed unsafe code and rejects any construct outside its verified subset.
+
+### P2 — High: automated testing and CI are missing
+
+**Evidence:** `package.json` defines `build`, `preview`, `clean`, and a TypeScript `lint` script, but no test script. The repository root has no visible test directory, Cargo workspace, or README. The GitHub Actions page does not show configured workflows.
+
+**Required changes:**
+- Add unit tests for preprocessing, lexing, parsing, AST/IR validation, symbol resolution, type mapping, ownership, translation, and diagnostics.
+- Add golden tests that compare generated Rust files and stable diagnostic snapshots.
+- Add integration tests that compile the original C++ and generated Rust, run both with the same inputs, and compare observable results.
+- Add regression fixtures from real-world small libraries and test each claimed supported C++ construct.
+- Add CI for TypeScript typecheck/build, Rust `fmt`, `clippy`, `test`, Clang bridge build, and end-to-end differential tests.
+- Add dependency and security scanning; pin dependency resolution with a committed lockfile.
+
+**Acceptance criteria:** every pull request runs the complete required test suite; no compiler feature is marked supported without at least one passing positive test and relevant negative tests.
+
+### P2 — Medium: build-system discovery is heuristic
+
+**Evidence:** TypeScript project discovery uses custom parsing for CMake and Makefiles. Its `compile_commands.json` path can split a `command` string on whitespace and extracts a limited subset of flags (`-std`, `-I`, `-D`). That is insufficient for quoted paths, `arguments`, compiler working directories, `-isystem`, forced includes, target/sysroot flags, response files, generated headers, and link dependencies.
+
+**Required changes:**
+- Prefer `compile_commands.json` as the canonical build description.
+- Parse the `arguments` array when present; otherwise use a platform-correct command-line parser rather than whitespace splitting.
+- Resolve relative include paths against each compile entry's `directory`.
+- Preserve the command's target, compiler identity, macro definitions, include search order, and relevant flags.
+- Treat unsupported build options as explicit diagnostics, not silently ignored configuration.
+
+**Acceptance criteria:** fixture projects with spaces in paths, generated headers, nested include directories, macros, and non-default target flags are discovered and parsed the same way as the original compiler invocation.
+
+### P2 — Medium: “AI-free” metadata and dependencies are inconsistent
+
+**Evidence:** the project metadata and generated-code comments advertise an AI-free/offline tool, while `package.json` includes `@google/genai` and `.env.example` documents `GEMINI_API_KEY`. The toolchain endpoint also returns `aiDependencies: false` as a constant.
+
+**Required changes:**
+- Audit actual imports and runtime use of `@google/genai` and `dotenv`.
+- If unused, remove the package and Gemini-specific environment template.
+- Derive capability reporting from actual build/runtime configuration rather than hard-coded values.
+- Keep the AI-free claim only if the complete dependency graph and runtime behavior support it.
+
+**Acceptance criteria:** dependency manifests, environment examples, UI labels, and `/api/toolchain` output all tell the same truthful story.
+
+### P2 — Medium: project documentation and release posture are incomplete
+
+**Evidence:** the repository root does not show a README, release artifacts, or a maintained contributor/developer guide. The native Rust workspace exists only inside a TypeScript bundle.
+
+**Required changes:**
+- Add a README with project status, verified feature scope, architecture, installation, build/test instructions, sample conversion, safety limitations, and known unsupported constructs.
+- Add `CONTRIBUTING.md`, `SECURITY.md`, license information, versioning, release notes, and a support policy.
+- Publish a feature matrix with test references rather than aspirational status labels.
+- Add example projects with original C++ output, generated Rust output, test inputs, and expected differential results.
+
+**Acceptance criteria:** a new contributor can clone, build, test, and run the native compiler from documented steps without relying on the workbench's download endpoint.
+
+## 4. Recommended target architecture
+
+```text
+                         ┌──────────────────────────┐
+                         │ React / Vite Workbench   │
+                         │ editor, project browser, │
+                         │ diagnostics, IR viewer   │
+                         └────────────┬─────────────┘
+                                      │ versioned API
+                         ┌────────────▼─────────────┐
+                         │ Compiler Service / CLI   │
+                         │ same canonical core      │
+                         └────────────┬─────────────┘
+                                      │
+             ┌────────────────────────▼────────────────────────┐
+             │             Native Rust Compiler Core           │
+             │                                                  │
+             │  1. Project + compile database discovery         │
+             │  2. Clang/LibTooling frontend                     │
+             │  3. Typed, source-mapped C++ IR                   │
+             │  4. C++ ABI / target data-model analysis          │
+             │  5. Type, alias, lifetime, ownership analysis     │
+             │  6. Semantic lowering and Rust AST                │
+             │  7. Cargo workspace + rustfmt                    │
+             │  8. Compile/test/differential validation          │
+             └──────────────────────────────────────────────────┘
+                                      │
+                         ┌────────────▼─────────────┐
+                         │ Isolated execution jobs │
+                         │ rootless container / VM │
+                         └──────────────────────────┘
+```
+
+**Design rule:** there must be one authoritative implementation for parsing, semantic analysis, and code generation. The UI must render the compiler's result, not maintain a second compiler that can disagree with the CLI.
+
+## 5. Phased implementation roadmap
+
+### Phase 0 — Secure the execution boundary
+
+1. Disable or gate public differential execution.
+2. Add rootless per-job isolation, no network, no host mounts, resource limits, and process-tree cleanup.
+3. Add authentication, rate limits, bounded concurrency, and total upload-size validation.
+4. Add security tests for path handling and sandbox escape attempts.
+
+**Exit gate:** untrusted submitted code cannot execute with host privileges or consume unbounded resources.
+
+### Phase 1 — Establish one source of truth
+
+1. Move the embedded Rust workspace into real checked-in Cargo crates and a `clang_bridge` directory.
+2. Add Cargo workspace configuration, lockfile, CI build, and reproducible build instructions.
+3. Make the native core canonical; refactor the browser to call the core through an API or WASM boundary.
+4. Version the compiler request/response schema and diagnostic codes.
+
+**Exit gate:** CLI, server, and UI use the same compiler version and produce the same compiler report for identical inputs.
+
+### Phase 2 — Make frontend and IR trustworthy
+
+1. Integrate a single Clang AST ingestion contract and test its schema.
+2. Parse real compilation databases correctly, including per-translation-unit flags and working directories.
+3. Lower complete function signatures, expressions, statements, class members, templates, and source spans into typed IR.
+4. Track unsupported AST nodes and mark them as blocking unless explicitly supported.
+
+**Exit gate:** frontend/IR golden tests cover every construct in the initial supported subset; no source construct is silently discarded.
+
+### Phase 3 — Implement semantics and safe lowering
+
+1. Define a narrow first supported subset (for example, selected C++17 procedural code and a documented subset of STL) rather than claiming all C++.
+2. Implement target-aware ABI and type mapping.
+3. Implement ownership/alias/lifetime analysis with conservative failure behavior.
+4. Implement Rust AST/codegen for the verified subset and explicit compatibility/unsafe escape hatches.
+5. Generate complete Cargo projects with module structure and dependencies.
+
+**Exit gate:** each supported feature has positive, negative, and regression tests; strict mode rejects all unhandled semantics.
+
+### Phase 4 — Verification, benchmarking, and compatibility
+
+1. Build original C++ using the real compilation database.
+2. Build generated Rust using Cargo and the selected edition.
+3. Run both programs in isolated sandboxes with identical inputs and compare process results.
+4. Add property-based/fuzz tests for small programs and parser edge cases.
+5. Benchmark execution time, memory, binary size, compile time, and translation coverage on representative real projects.
+
+**Exit gate:** publish measured compatibility and performance results, with the exact compiler versions, targets, and test corpus.
+
+### Phase 5 — Product hardening and release
+
+1. Add complete README, developer docs, examples, feature matrix, SECURITY.md, and CONTRIBUTING.md.
+2. Add release automation, signed/checksummed artifacts, versioned CLI binaries, and change logs.
+3. Remove unused AI-related dependencies/configuration or document their exact role.
+4. Add project persistence, large-project UX, background/worker-based analysis, and actionable diagnostic navigation after compiler correctness is stable.
+
+**Exit gate:** a clean clone can build and test the CLI and workbench; releases are reproducible and feature claims are backed by CI.
+
+## 6. Suggested initial supported-feature policy
+
+Do not start by promising “all C++.” Start with a testable subset and expand only when the feature is represented in the IR, translated, compiled, and behavior-tested.
+
+| Area | Suggested initial policy | Required proof |
+|---|---|---|
+| Primitive types, enums, functions | Support selectively | ABI-aware type and return-value tests |
+| Namespaces, overloads, typedefs | Support selectively | Name-resolution and multi-TU fixtures |
+| Pointers and references | Conservative | Nullability, aliasing, lifetime, and unsafe audit |
+| Arrays and pointer arithmetic | Restrict initially | Bounds and memory-behavior tests |
+| Classes, constructors, destructors, RAII | Partial until modeled | Object lifetime and destruction-order tests |
+| Templates and concepts | Explicitly unsupported until implemented | Template-instantiation fixtures |
+| STL | Per-type/per-operation support only | Behavioral and exception/iterator tests |
+| Exceptions and `goto` | Reject or require manual migration initially | Control-flow and cleanup-order tests |
+| Threads, atomics, synchronization | Reject until concurrency semantics are modeled | Race-aware and synchronization tests |
+| Macros and build systems | Use actual compiler configuration | Compile-database parity tests |
+
+## 7. First implementation backlog
+
+| ID | Priority | Task | Done when |
+|---|---|---|---|
+| SEC-001 | P0 | Isolate C++/Rust execution in disposable sandbox | No host privilege, network, or resource escape |
+| SEC-002 | P0 | Add endpoint auth, rate limits, concurrency and upload caps | Abuse controls covered by tests |
+| CORE-001 | P1 | Move embedded Rust workspace into checked-in Cargo workspace | `cargo test` and CI work from clean clone |
+| CORE-002 | P1 | Replace native translator stubs | Functions/fields/bodies are semantically translated or rejected |
+| CORE-003 | P1 | Implement real ownership/safety analysis | No placeholder empty report; strict policy is conservative |
+| FRONT-001 | P1 | Unify Clang AST serialization contract | AST fixtures parse reliably and recursively |
+| FRONT-002 | P1 | Implement full compile database handling | Same flags and directories as original C++ build |
+| PIPE-001 | P1 | Make unknown parser constructs blocking in strict mode | No silent token/AST dropping |
+| VERIFY-001 | P1 | Compile entire generated Cargo project | Selected edition and every module/dependency validated |
+| VERIFY-002 | P1 | Correct equivalence verdict policy | stderr and process status policy explicit and tested |
+| TEST-001 | P1 | Add compiler unit/golden/integration corpus | Every supported feature has CI-backed tests |
+| CI-001 | P2 | Add TypeScript/Rust/Clang CI workflows | Clean PR gate across toolchains |
+| DOC-001 | P2 | Add README, support matrix, security and contributor docs | Fresh contributor setup succeeds |
+| META-001 | P2 | Reconcile AI-free claim with dependencies/env | Claims match actual runtime and lockfile |
+| UX-001 | P3 | Move long browser analysis off main thread | Large project analysis does not freeze editor |
+
+## 8. Definition of “production-ready” for this project
+
+A release should not be called production-ready until all of these are true:
+
+- The native compiler is checked into the repository and builds reproducibly.
+- Every supported feature has passing regression tests; unsupported syntax fails visibly and conservatively.
+- The generated Cargo project compiles in the selected edition with all generated modules.
+- Differential tests use the original project's actual build flags and run in isolation.
+- Strict mode has a clearly defined safety contract and does not silently emit code after dropping unsupported constructs.
+- CI covers TypeScript, Rust, Clang bridge, integration tests, and security checks.
+- Public execution endpoints are sandboxed and protected.
+- Documentation and marketing claims match measured capabilities.

@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cpp2rust.local/schemas/clang_ast_v1.schema.json",
+  "title": "CPP2Rust Clang AST Transfer Document (v1.0)",
+  "description": "Single versioned JSON document emitted by clang_bridge and consumed by cpp2rust-cli. Replaces mixed JSONL/raw -ast-dump=json formats.",
+  "type": "object",
+  "required": ["schemaVersion", "producer", "targetTriple", "workingDirectory", "arguments", "translationUnits", "diagnostics"],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "producer": { "type": "string" },
+    "targetTriple": { "type": "string" },
+    "workingDirectory": { "type": "string" },
+    "arguments": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "translationUnits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["sourceFile", "declarations"],
+        "properties": {
+          "sourceFile": { "type": "string" },
+          "declarations": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/decl" }
+          }
+        }
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "code", "message"],
+        "properties": {
+          "severity": { "enum": ["error", "warning", "info"] },
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "span": { "$ref": "#/$defs/span" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "span": {
+      "type": "object",
+      "required": ["file", "line", "column"],
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "endColumn": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "typeRef": {
+      "type": "object",
+      "required": ["raw", "base", "isConst", "pointerDepth", "isRef"],
+      "properties": {
+        "raw": { "type": "string" },
+        "base": { "type": "string" },
+        "isConst": { "type": "boolean" },
+        "pointerDepth": { "type": "integer", "minimum": 0 },
+        "isRef": { "type": "boolean" },
+        "isRvalueRef": { "type": "boolean" },
+        "templateArgs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/typeRef" }
+        }
+      }
+    },
+    "param": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "$ref": "#/$defs/typeRef" },
+        "span": { "$ref": "#/$defs/span" }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["name", "type", "isPublic", "isConst"],
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "$ref": "#/$defs/typeRef" },
+        "isPublic": { "type": "boolean" },
+        "isConst": { "type": "boolean" },
+        "span": { "$ref": "#/$defs/span" }
+      }
+    },
+    "expr": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["intLiteral", "floatLiteral", "boolLiteral", "stringLiteral", "charLiteral", "ident", "binary", "unary", "call", "member", "index", "unsupported"] },
+        "text": { "type": "string" },
+        "op": { "type": "string" },
+        "callee": { "$ref": "#/$defs/expr" },
+        "left": { "$ref": "#/$defs/expr" },
+        "right": { "$ref": "#/$defs/expr" },
+        "operand": { "$ref": "#/$defs/expr" },
+        "object": { "$ref": "#/$defs/expr" },
+        "member": { "type": "string" },
+        "args": { "type": "array", "items": { "$ref": "#/$defs/expr" } },
+        "reason": { "type": "string" },
+        "span": { "$ref": "#/$defs/span" }
+      }
+    },
+    "stmt": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["block", "varDecl", "return", "if", "while", "expr", "break", "continue", "unsupported"] },
+        "name": { "type": "string" },
+        "type": { "$ref": "#/$defs/typeRef" },
+        "init": { "$ref": "#/$defs/expr" },
+        "expr": { "$ref": "#/$defs/expr" },
+        "cond": { "$ref": "#/$defs/expr" },
+        "stmts": { "type": "array", "items": { "$ref": "#/$defs/stmt" } },
+        "thenBranch": { "$ref": "#/$defs/stmt" },
+        "elseBranch": { "$ref": "#/$defs/stmt" },
+        "body": { "$ref": "#/$defs/stmt" },
+        "nodeKind": { "type": "string" },
+        "reason": { "type": "string" },
+        "span": { "$ref": "#/$defs/span" }
+      }
+    },
+    "decl": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["namespace", "record", "enum", "function", "globalVar", "unsupported"] },
+        "name": { "type": "string" },
+        "isClass": { "type": "boolean" },
+        "returnType": { "$ref": "#/$defs/typeRef" },
+        "varType": { "$ref": "#/$defs/typeRef" },
+        "init": { "$ref": "#/$defs/expr" },
+        "params": { "type": "array", "items": { "$ref": "#/$defs/param" } },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+        "methods": { "type": "array", "items": { "$ref": "#/$defs/decl" } },
+        "declarations": { "type": "array", "items": { "$ref": "#/$defs/decl" } },
+        "variants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string" },
+              "value": { "type": "integer" }
+            }
+          }
+        },
+        "body": { "$ref": "#/$defs/stmt" },
+        "isConstMethod": { "type": "boolean" },
+        "isStatic": { "type": "boolean" },
+        "isVirtual": { "type": "boolean" },
+        "nodeKind": { "type": "string" },
+        "reason": { "type": "string" },
+        "span": { "$ref": "#/$defs/span" }
+      }
+    }
+  }
+}

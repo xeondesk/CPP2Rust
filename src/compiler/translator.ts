@@ -1,6 +1,6 @@
 import type { AnalysisResult } from './analysis';
 import type { IrBlock, IrClass, IrEnum, IrExpr, IrFunction, IrModule, IrStmt } from './ir';
-import type { ConversionMode, TargetSpec } from './types';
+import type { ConversionMode, TargetSpec, UnsafeAuditRecord } from './types';
 import { mapCppTypeToRust } from './typeSystem';
 
 export interface RustModuleAst {
@@ -33,6 +33,7 @@ export interface RustFnAst {
 export interface TranslationOutput {
   module: RustModuleAst;
   unsafeBlockCount: number;
+  unsafeAudit: UnsafeAuditRecord[];
   functionsTranslated: number;
   structsTranslated: number;
   enumsTranslated: number;
@@ -59,6 +60,7 @@ export function translateIrToRustAst(
 ): TranslationOutput {
   const imports = new Set<string>();
   let unsafeBlockCount = 0;
+  const unsafeAudit: UnsafeAuditRecord[] = [];
   let functionsTranslated = 0;
   let structsTranslated = 0;
   let enumsTranslated = 0;
@@ -171,6 +173,14 @@ export function translateIrToRustAst(
         if (e.op === '*') {
           if (mode === 'compat') {
             unsafeBlockCount++;
+            unsafeAudit.push({
+              id: `unsafe-${ir.sourceFile}-${unsafeBlockCount}`,
+              construct: 'raw_pointer_deref',
+              file: e.span?.file ?? ir.sourceFile,
+              line: e.span?.line ?? 1,
+              column: e.span?.column ?? 1,
+              justification: 'Raw pointer dereference preserved from C++ in Compatibility Mode.',
+            });
             return `/* SAFETY: raw pointer dereference preserved from C++ */ unsafe { *${inner} }`;
           }
           return `*${inner} /* TODO(cpp2rust): verify non-null borrow safety */`;
@@ -302,6 +312,14 @@ export function translateIrToRustAst(
         if (e.castKind === 'reinterpret_cast') {
           if (mode === 'compat') {
             unsafeBlockCount++;
+            unsafeAudit.push({
+              id: `unsafe-${ir.sourceFile}-${unsafeBlockCount}`,
+              construct: 'reinterpret_cast',
+              file: e.span?.file ?? ir.sourceFile,
+              line: e.span?.line ?? 1,
+              column: e.span?.column ?? 1,
+              justification: 'reinterpret_cast lowered to std::mem::transmute — verify layout and alignment.',
+            });
             return `/* SAFETY: reinterpret_cast lowered to transmute — verify layout & alignment */ unsafe { std::mem::transmute::<_, ${targetTy}>(${inner}) }`;
           }
           return `${inner} as ${targetTy} /* TODO(cpp2rust): unsafe reinterpret_cast requires manual audit */`;
@@ -792,6 +810,7 @@ export function translateIrToRustAst(
   return {
     module: rootMod,
     unsafeBlockCount,
+    unsafeAudit,
     functionsTranslated,
     structsTranslated,
     enumsTranslated,

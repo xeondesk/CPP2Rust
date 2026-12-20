@@ -8,17 +8,20 @@ import { buildGeneratedProjectFiles } from './rustCodegen';
 import { resolveSymbols } from './symbolTable';
 import { getTargetSpec } from './targets';
 import { translateIrToRustAst, type RustModuleAst } from './translator';
-import type {
-  Diagnostic,
-  GeneratedFile,
-  OwnershipRecord,
-  PipelineReport,
-  ProjectFile,
-  StageResult,
-  StageStatus,
-  TranspilerOptions,
-  TypeMappingRecord,
-  UnsupportedFeature,
+import {
+  COMPILER_PROTOCOL_VERSION,
+  type Diagnostic,
+  type GeneratedFile,
+  type OwnershipRecord,
+  type ParseRecoveryRecord,
+  type PipelineReport,
+  type ProjectFile,
+  type StageResult,
+  type StageStatus,
+  type TranspilerOptions,
+  type TypeMappingRecord,
+  type UnsafeAuditRecord,
+  type UnsupportedFeature,
 } from './types';
 
 function nowMs(): number {
@@ -57,6 +60,8 @@ export function runCpp2RustPipeline(
   const allOwnership: OwnershipRecord[] = [];
   const allTypeMappings: TypeMappingRecord[] = [];
   const allUnsupported: UnsupportedFeature[] = [];
+  const allRecoveries: ParseRecoveryRecord[] = [];
+  const allUnsafeAudit: UnsafeAuditRecord[] = [];
 
   const targetSpec = getTargetSpec(options.target);
   const totalCppLines = projectFiles
@@ -81,7 +86,6 @@ export function runCpp2RustPipeline(
     errors: discDiags.filter((d) => d.severity === 'error').length,
   });
 
-  // Compile each source file (or header if standalone)
   const unitsToCompile = graph.sources.length > 0 ? graph.sources : graph.headers;
   const fileMap = new Map<string, ProjectFile>();
   for (const pf of projectFiles) fileMap.set(pf.path.replace(/\\/g, '/'), pf);
@@ -108,7 +112,7 @@ export function runCpp2RustPipeline(
     errors: ppDiags.filter((d) => d.severity === 'error').length,
   });
 
-  // Stage 3: C++ Lexer & Recursive-Descent Parser
+  // Stage 3: C++ Lexer & Recursive-Descent Parser (Preview)
   t0 = nowMs();
   const parseDiags: Diagnostic[] = [];
   const parsedUnits = [];
@@ -116,9 +120,26 @@ export function runCpp2RustPipeline(
   for (const pp of ppOutputs) {
     const tokens = tokenizeCpp(pp.source, pp.file, pp.lineMap);
     tokenCount += tokens.length;
-    const { unit, diagnostics } = parseCpp(tokens, pp.file);
+    const { unit, diagnostics, recoveries } = parseCpp(tokens, pp.file);
     parsedUnits.push(unit);
-    parseDiags.push(...diagnostics);
+    allRecoveries.push(...recoveries);
+
+    // In Strict Mode, ANY skipped token or parse recovery is a blocking error — zero silent drops.
+    if (options.mode === 'strict') {
+      for (const d of diagnostics) {
+        if (d.code.startsWith('PARSE00')) {
+          parseDiags.push({
+            ...d,
+            severity: 'error',
+            hint: 'Strict Mode forbids skipping unrecognized syntax tokens. Fix the syntax or use the native Clang frontend.',
+          });
+        } else {
+          parseDiags.push(d);
+        }
+      }
+    } else {
+      parseDiags.push(...diagnostics);
+    }
   }
   allDiags.push(...parseDiags);
   stages.push({
@@ -126,7 +147,7 @@ export function runCpp2RustPipeline(
     name: 'C++ lexing & AST parsing',
     status: parsedUnits.length === 0 ? 'FAILED' : stageStatusFromDiags(parseDiags),
     durationMs: Math.max(0.1, Number((nowMs() - t0).toFixed(2))),
-    summary: `${tokenCount} tokens across ${parsedUnits.length} TU(s)`,
+    summary: `${tokenCount} tokens, ${allRecoveries.length} skipped token(s)`,
     warnings: parseDiags.filter((d) => d.severity === 'warning').length,
     errors: parseDiags.filter((d) => d.severity === 'error').length,
   });
@@ -196,9 +217,10 @@ export function runCpp2RustPipeline(
     errors: anaDiags.filter((d) => d.severity === 'error').length,
   });
 
+  // Strict Mode blocks on ANY error OR parse recovery / skipped token.
   const hasStrictErrors =
     options.mode === 'strict' &&
-    allDiags.some((d) => d.severity === 'error');
+    (allDiags.some((d) => d.severity === 'error') || allRecoveries.length > 0);
 
   // Stage 7: C++ to Rust Transformation & AST Generation
   t0 = nowMs();
@@ -218,6 +240,7 @@ export function runCpp2RustPipeline(
       structsTranslated += out.structsTranslated;
       enumsTranslated += out.enumsTranslated;
       unsafeBlocks += out.unsafeBlockCount;
+      allUnsafeAudit.push(...out.unsafeAudit);
       const isMainFile = graph.entryPoints.includes(ir.sourceFile);
       const baseName = ir.sourceFile
         .split('/')
@@ -235,10 +258,10 @@ export function runCpp2RustPipeline(
     stages.push({
       index: 7,
       name: 'Rust AST transformation',
-      status: unsafeBlocks > 0 ? 'WARNING' : 'SUCCESS',
+      status: unsafeBlocks > 0 || allRecoveries.length > 0 ? 'WARNING' : 'SUCCESS',
       durationMs: Math.max(0.1, Number((nowMs() - t0).toFixed(2))),
       summary: `${functionsTranslated} fn, ${structsTranslated} struct, ${unsafeBlocks} unsafe`,
-      warnings: unsafeBlocks > 0 ? unsafeBlocks : 0,
+      warnings: unsafeBlocks + allRecoveries.length,
       errors: 0,
     });
   } else {
@@ -259,6 +282,8 @@ export function runCpp2RustPipeline(
   const hasMain = graph.entryPoints.length > 0;
   const projectName = options.projectName || graph.buildConfig.projectName;
   const summaryReport = {
+    protocolVersion: COMPILER_PROTOCOL_VERSION,
+    engineKind: 'browser_preview',
     projectName,
     mode: options.mode,
     target: targetSpec.triple,
@@ -267,8 +292,11 @@ export function runCpp2RustPipeline(
     aiUsed: false,
     warnings: allDiags.filter((d) => d.severity === 'warning').length,
     errors: allDiags.filter((d) => d.severity === 'error').length,
+    skippedTokens: allRecoveries.length,
     unsupportedConstructs: allUnsupported.length,
     unsafeBlocks,
+    unsafeAudit: allUnsafeAudit,
+    parseRecoveries: allRecoveries,
     diagnostics: allDiags.map((d) => ({ code: d.code, severity: d.severity, stage: d.stage, message: d.message, span: d.span })),
   };
 
@@ -297,10 +325,10 @@ export function runCpp2RustPipeline(
     stages.push({
       index: 8,
       name: 'Rust code generation',
-      status: 'SUCCESS',
+      status: allRecoveries.length > 0 ? 'WARNING' : 'SUCCESS',
       durationMs: Math.max(0.1, Number((nowMs() - t0).toFixed(2))),
       summary: `${generatedFiles.length} output artifact(s) generated`,
-      warnings: 0,
+      warnings: allRecoveries.length,
       errors: 0,
     });
   }
@@ -313,11 +341,13 @@ export function runCpp2RustPipeline(
   const warningCount = allDiags.filter((d) => d.severity === 'warning').length;
   const overallStatus: StageStatus = stages.some((s) => s.status === 'FAILED')
     ? 'FAILED'
-    : stages.some((s) => s.status === 'WARNING')
+    : stages.some((s) => s.status === 'WARNING') || allRecoveries.length > 0
       ? 'WARNING'
       : 'SUCCESS';
 
   return {
+    protocolVersion: COMPILER_PROTOCOL_VERSION,
+    engineKind: 'browser_preview',
     projectName,
     timestamp: new Date().toISOString(),
     options,
@@ -327,6 +357,8 @@ export function runCpp2RustPipeline(
     overallStatus,
     graph,
     diagnostics: allDiags,
+    parseRecoveries: allRecoveries,
+    unsafeAudit: allUnsafeAudit,
     unsupported: allUnsupported,
     ownership: allOwnership,
     typeMappings: allTypeMappings,
@@ -341,6 +373,7 @@ export function runCpp2RustPipeline(
       structsTranslated,
       enumsTranslated,
       unsafeBlocks,
+      skippedTokens: allRecoveries.length,
       warnings: warningCount,
       errors: errorCount,
       unsupportedCount: allUnsupported.length,

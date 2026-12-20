@@ -18,7 +18,7 @@ import type {
   CppTypeRef,
   CppVarDecl,
 } from './ast';
-import type { Diagnostic, SourceSpan, Token } from './types';
+import type { Diagnostic, ParseRecoveryRecord, SourceSpan, Token } from './types';
 
 const TYPE_KEYWORDS = new Set([
   'void', 'bool', 'char', 'char8_t', 'char16_t', 'char32_t', 'wchar_t',
@@ -34,11 +34,21 @@ export class CppParser {
   private tokens: Token[];
   private pos = 0;
   public diagnostics: Diagnostic[] = [];
+  public recoveries: ParseRecoveryRecord[] = [];
   private file: string;
 
   constructor(tokens: Token[], file: string) {
     this.tokens = tokens;
     this.file = file;
+  }
+
+  private recordRecovery(token: string, reason: string, span: SourceSpan) {
+    this.recoveries.push({
+      file: this.file,
+      token,
+      reason,
+      span,
+    });
   }
 
   private peek(offset = 0): Token {
@@ -91,7 +101,9 @@ export class CppParser {
       if (d) decls.push(d);
       if (this.pos === before && !this.atEnd()) {
         const bad = this.advance();
-        this.addDiag('PARSE002', 'warning', `Skipped unexpected token "${bad.text}" at top level.`, bad.span);
+        const reason = `Skipped unexpected token "${bad.text}" at top level.`;
+        this.recordRecovery(bad.text, reason, bad.span);
+        this.addDiag('PARSE002', 'warning', reason, bad.span);
       }
     }
     return {
@@ -470,7 +482,12 @@ export class CppParser {
       const before = this.pos;
       const d = this.parseTopLevelDecl();
       if (d) decls.push(d);
-      if (this.pos === before && !this.atEnd()) this.advance();
+      if (this.pos === before && !this.atEnd()) {
+        const bad = this.advance();
+        const reason = `Skipped unexpected token "${bad.text}" inside namespace ${name}.`;
+        this.recordRecovery(bad.text, reason, bad.span);
+        this.addDiag('PARSE003', 'warning', reason, bad.span);
+      }
     }
     this.expect('}', `namespace ${name}`);
     return { kind: 'namespace', name, decls, span };
@@ -819,7 +836,12 @@ export class CppParser {
           this.match(';');
         }
 
-        if (this.pos === before && !this.atEnd()) this.advance();
+        if (this.pos === before && !this.atEnd()) {
+          const bad = this.advance();
+          const reason = `Skipped unexpected token "${bad.text}" inside class ${name}.`;
+          this.recordRecovery(bad.text, reason, bad.span);
+          this.addDiag('PARSE004', 'warning', reason, bad.span);
+        }
       }
       this.expect('}', `class ${name}`);
     }
@@ -1035,7 +1057,12 @@ export class CppParser {
     while (!this.atEnd() && this.peek().text !== '}') {
       const before = this.pos;
       stmts.push(this.parseStmt());
-      if (this.pos === before && !this.atEnd()) this.advance();
+      if (this.pos === before && !this.atEnd()) {
+        const bad = this.advance();
+        const reason = `Skipped unexpected token "${bad.text}" inside block statement.`;
+        this.recordRecovery(bad.text, reason, bad.span);
+        this.addDiag('PARSE005', 'warning', reason, bad.span);
+      }
     }
     this.expect('}', 'block');
     return { kind: 'block', stmts, span };
@@ -1646,8 +1673,11 @@ export class CppParser {
   }
 }
 
-export function parseCpp(tokens: Token[], file: string): { unit: CppTranslationUnit; diagnostics: Diagnostic[] } {
+export function parseCpp(
+  tokens: Token[],
+  file: string
+): { unit: CppTranslationUnit; diagnostics: Diagnostic[]; recoveries: ParseRecoveryRecord[] } {
   const parser = new CppParser(tokens, file);
   const unit = parser.parseTranslationUnit();
-  return { unit, diagnostics: parser.diagnostics };
+  return { unit, diagnostics: parser.diagnostics, recoveries: parser.recoveries };
 }

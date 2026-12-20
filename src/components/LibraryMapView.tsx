@@ -125,6 +125,7 @@ export function LibraryMapView() {
                 <th className="py-2.5 pr-4 font-semibold">Feature</th>
                 <th className="py-2.5 pr-4 font-semibold">Support Status</th>
                 <th className="py-2.5 pr-4 font-semibold">Standards</th>
+                <th className="py-2.5 pr-4 font-semibold">Fixture</th>
                 <th className="py-2.5 pr-5 font-semibold">Notes</th>
               </tr>
             </thead>
@@ -145,6 +146,9 @@ export function LibraryMapView() {
                     {r.status}
                   </td>
                   <td className="py-3 pr-4 text-slate-500 whitespace-nowrap">{r.cppVersions}</td>
+                  <td className="py-3 pr-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                    {r.testFixture ?? '—'}
+                  </td>
                   <td className="py-3 pr-5 text-slate-600">{r.notes}</td>
                 </tr>
               ))}

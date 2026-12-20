@@ -1,0 +1,15 @@
+[package]
+name = "cpp2rust-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deterministic, AI-free C++ to Rust transpiler CLI consuming Clang AST v1.0 documents"
+
+[[bin]]
+name = "cpp2rust"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

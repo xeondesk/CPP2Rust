@@ -3,6 +3,9 @@ export type CppStandard = 'c++11' | 'c++14' | 'c++17' | 'c++20' | 'c++23';
 export type RustEdition = '2021' | '2024';
 export type DiagnosticSeverity = 'error' | 'warning' | 'info';
 export type StageStatus = 'SUCCESS' | 'WARNING' | 'FAILED' | 'SKIPPED';
+export type StderrPolicy = 'strict' | 'ignore';
+
+export const COMPILER_PROTOCOL_VERSION = '1.0';
 
 export type TargetTriple =
   | 'x86_64-unknown-linux-gnu'
@@ -46,6 +49,22 @@ export interface Diagnostic {
   requiresUnsafe?: boolean;
 }
 
+export interface ParseRecoveryRecord {
+  file: string;
+  token: string;
+  reason: string;
+  span: SourceSpan;
+}
+
+export interface UnsafeAuditRecord {
+  id: string;
+  construct: string;
+  file: string;
+  line: number;
+  column: number;
+  justification: string;
+}
+
 export interface StageResult {
   index: number;
   name: string;
@@ -77,14 +96,34 @@ export interface DependencyEdge {
   resolved: boolean;
 }
 
+export interface CompileCommandEntry {
+  file: string;
+  directory: string;
+  arguments: string[];
+  includeDirs: string[];
+  systemIncludeDirs: string[];
+  forcedIncludes: string[];
+  defines: string[];
+  cppStandard?: CppStandard;
+  targetTriple?: string;
+  sysroot?: string;
+  linkFlags: string[];
+  unsupportedFlags: string[];
+}
+
 export interface BuildConfig {
   detectedSystem: 'CMake' | 'Makefile' | 'compile_commands.json' | 'Meson' | 'Visual Studio' | 'Direct Files';
   projectName: string;
   cppStandard: CppStandard;
   includeDirs: string[];
+  systemIncludeDirs: string[];
   defines: string[];
   flags: string[];
+  linkFlags: string[];
   externalDeps: string[];
+  targetTriple?: string;
+  sysroot?: string;
+  compileEntries?: CompileCommandEntry[];
 }
 
 export interface ProjectGraph {
@@ -189,6 +228,7 @@ export interface FeatureMatrixRow {
   status: 'Fully supported' | 'Partially supported' | 'Requires unsafe Rust' | 'Requires manual intervention' | 'Unsupported';
   cppVersions: string;
   notes: string;
+  testFixture?: string;
 }
 
 export interface ConversionStats {
@@ -199,6 +239,7 @@ export interface ConversionStats {
   structsTranslated: number;
   enumsTranslated: number;
   unsafeBlocks: number;
+  skippedTokens: number;
   warnings: number;
   errors: number;
   unsupportedCount: number;
@@ -207,6 +248,8 @@ export interface ConversionStats {
 }
 
 export interface PipelineReport {
+  protocolVersion: string;
+  engineKind: 'browser_preview';
   projectName: string;
   timestamp: string;
   options: TranspilerOptions;
@@ -216,6 +259,8 @@ export interface PipelineReport {
   overallStatus: StageStatus;
   graph: ProjectGraph;
   diagnostics: Diagnostic[];
+  parseRecoveries: ParseRecoveryRecord[];
+  unsafeAudit: UnsafeAuditRecord[];
   unsupported: UnsupportedFeature[];
   ownership: OwnershipRecord[];
   typeMappings: TypeMappingRecord[];
@@ -233,6 +278,16 @@ export interface ToolchainEntry {
   version: string;
   role: string;
   offlineHint: string;
+}
+
+export interface ToolchainResponse {
+  protocolVersion: string;
+  offlineCapable: boolean;
+  aiDependencies: boolean;
+  aiPackagesFound: string[];
+  differentialExecutionEnabled: boolean;
+  differentialAuthRequired: boolean;
+  tools: ToolchainEntry[];
 }
 
 export interface VerifyResult {
@@ -254,6 +309,11 @@ export interface DifferentialReport {
   cpp: VerifyResult;
   rust: VerifyResult;
   verdict: 'EQUIVALENT' | 'MISMATCH' | 'CPP_COMPILE_FAILED' | 'RUST_UNAVAILABLE' | 'RUST_COMPILE_FAILED';
+  verdictLabel: string;
+  stderrPolicy: StderrPolicy;
+  cppBuildMode: 'compile_commands' | 'direct_flags';
+  rustBuildMode: 'cargo_project' | 'single_file_fallback' | 'unavailable';
+  rustEdition: RustEdition;
   exitCodeMatch: boolean | null;
   stdoutMatch: boolean | null;
   stderrMatch: boolean | null;
