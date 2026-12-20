@@ -1,0 +1,6 @@
+{
+  "name": "CPP2Rust",
+  "description": "100% AI-free deterministic C++ to Rust source-to-source transpiler with full compiler pipeline, ownership analysis, Cargo project generation, and real g++ differential verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
