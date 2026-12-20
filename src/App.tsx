@@ -17,8 +17,8 @@ import { LibraryMapView } from './components/LibraryMapView';
 import { PipelineView } from './components/PipelineView';
 import { RustCrateView } from './components/RustCrateView';
 import { EXAMPLE_PRESETS } from './compiler/examples';
-import { runCpp2RustPipeline } from './compiler/pipeline';
 import { TARGET_SPECS } from './compiler/targets';
+import { useCompilerWorker } from './compiler/useCompilerWorker';
 import type {
   ConversionMode,
   CppStandard,
@@ -57,16 +57,20 @@ export default function App() {
     projectName: EXAMPLE_PRESETS[0].id,
   });
 
-  const [report, setReport] = useState(() =>
-    runCpp2RustPipeline(EXAMPLE_PRESETS[0].files, {
-      ...DEFAULT_OPTIONS,
-      projectName: EXAMPLE_PRESETS[0].id,
-    })
+  const { report, isCompiling, usingWorker, runPipeline } = useCompilerWorker(
+    EXAMPLE_PRESETS[0].files,
+    { ...DEFAULT_OPTIONS, projectName: EXAMPLE_PRESETS[0].id }
   );
 
   const [activeOutPath, setActiveOutPath] = useState<string>('src/main.rs');
   const [newFileName, setNewFileName] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
+  const [jumpTarget, setJumpTarget] = useState<{
+    file: string;
+    line: number;
+    column: number;
+    nonce: number;
+  } | null>(null);
 
   const [toolchainMeta, setToolchainMeta] = useState<ToolchainResponse | null>(null);
   const [diffReport, setDiffReport] = useState<DifferentialReport | null>(null);
@@ -88,9 +92,8 @@ export default function App() {
       });
   }, []);
 
-  const executeTranspile = (nextFiles: ProjectFile[], nextOpts: TranspilerOptions) => {
-    const res = runCpp2RustPipeline(nextFiles, nextOpts);
-    setReport(res);
+  const executeTranspile = async (nextFiles: ProjectFile[], nextOpts: TranspilerOptions) => {
+    const res = await runPipeline(nextFiles, nextOpts);
     if (res.generatedFiles.length > 0) {
       const preferred =
         res.generatedFiles.find((f) => f.path === activeOutPath) ??
@@ -100,6 +103,15 @@ export default function App() {
       setActiveOutPath(preferred.path);
     }
     return res;
+  };
+
+  const handleNavigateToSpan = (file: string, line: number, column: number) => {
+    const exists = files.some((f) => f.path === file);
+    if (exists) {
+      setActiveFilePath(file);
+    }
+    setView('workbench');
+    setJumpTarget({ file, line, column, nonce: Date.now() });
   };
 
   const handleSelectPreset = (id: string) => {
@@ -173,7 +185,7 @@ export default function App() {
     setDiffLoading(true);
     setDiffError(null);
     try {
-      const fresh = executeTranspile(files, options);
+      const fresh = await executeTranspile(files, options);
       const rustEntry =
         fresh.generatedFiles.find((f) => f.path === 'src/main.rs') ??
         fresh.generatedFiles.find((f) => f.kind === 'rust');
@@ -590,7 +602,8 @@ export default function App() {
                   </span>
                 </div>
                 <div className="text-slate-500 font-mono tabular-nums">
-                  {report.stats.linesCpp} C++ LOC · {report.stats.linesRust} Rust LOC · {report.stats.unsafeBlocks} unsafe · {report.stats.skippedTokens} skipped
+                  {isCompiling ? 'Analyzing...' : `${report.stats.linesCpp} C++ LOC · ${report.stats.linesRust} Rust LOC · ${report.stats.unsafeBlocks} unsafe · ${report.stats.skippedTokens} skipped`}
+                  {usingWorker ? ' · worker' : ''}
                 </div>
               </div>
 
@@ -600,11 +613,19 @@ export default function App() {
                   title="C++ Source"
                   subtitle={activeInputFile.path}
                   value={activeInputFile.content}
-                  onChange={handleUpdateFileContent}
+                  onChange={(next) => {
+                    handleUpdateFileContent(next);
+                    if (jumpTarget && jumpTarget.file === activeInputFile.path) setJumpTarget(null);
+                  }}
                   fileName={activeInputFile.path}
                   tabs={files.map((f) => ({ id: f.path, label: f.path }))}
                   activeTab={activeInputFile.path}
-                  onSelectTab={setActiveFilePath}
+                  onSelectTab={(id) => {
+                    setActiveFilePath(id);
+                    if (jumpTarget && jumpTarget.file !== id) setJumpTarget(null);
+                  }}
+                  highlightLine={jumpTarget && jumpTarget.file === activeInputFile.path ? jumpTarget.line : null}
+                  jumpTarget={jumpTarget && jumpTarget.file === activeInputFile.path ? jumpTarget : null}
                 />
                 <CodePane
                   title="Generated Rust"
@@ -644,6 +665,7 @@ export default function App() {
                 stdinValue={stdinValue}
                 onStdinChange={setStdinValue}
                 onRunDifferential={handleRunDifferential}
+                onNavigateToSpan={handleNavigateToSpan}
               />
             </div>
           </div>

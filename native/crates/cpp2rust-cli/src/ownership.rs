@@ -10,6 +10,7 @@ use std::collections::HashSet;
 pub struct OwnershipSummary {
     pub mutable_bindings: HashSet<String>,
     pub raw_pointer_symbols: Vec<RawPointerFinding>,
+    pub escape_findings: Vec<EscapeFinding>,
     pub virtual_methods: Vec<String>,
 }
 
@@ -20,10 +21,18 @@ pub struct RawPointerFinding {
     pub span: Option<SourceSpan>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct EscapeFinding {
+    pub symbol: String,
+    pub reason: String,
+    pub span: Option<SourceSpan>,
+}
+
 pub fn analyze(module: &IrModule) -> OwnershipSummary {
     let mut summary = OwnershipSummary {
         mutable_bindings: HashSet::new(),
         raw_pointer_symbols: Vec::new(),
+        escape_findings: Vec::new(),
         virtual_methods: Vec::new(),
     };
     for item in &module.items {
@@ -67,10 +76,19 @@ fn visit_item(item: &IrItem, summary: &mut OwnershipSummary) {
     }
 }
 
+struct FunctionScope {
+    local_bindings: HashSet<String>,
+    local_addr_aliases: HashSet<String>,
+}
+
 fn visit_function(func: &IrFunction, summary: &mut OwnershipSummary) {
     if func.is_virtual {
         summary.virtual_methods.push(func.name.clone());
     }
+    let mut fn_scope = FunctionScope {
+        local_bindings: HashSet::new(),
+        local_addr_aliases: HashSet::new(),
+    };
     for p in &func.params {
         if p.ty.pointer_depth > 0 {
             summary.raw_pointer_symbols.push(RawPointerFinding {
@@ -82,15 +100,38 @@ fn visit_function(func: &IrFunction, summary: &mut OwnershipSummary) {
     }
     if let Some(stmts) = &func.body {
         for s in stmts {
-            visit_stmt(s, &func.name, summary);
+            visit_stmt(s, &func.name, &mut fn_scope, summary);
         }
     }
 }
 
-fn visit_stmt(stmt: &IrStmt, scope: &str, summary: &mut OwnershipSummary) {
+fn local_addr_target(expr: &IrExpr, fn_scope: &FunctionScope) -> Option<String> {
+    match expr {
+        IrExpr::Unary { op, operand } if op == "&" => match operand.as_ref() {
+            IrExpr::Ident(name) if fn_scope.local_bindings.contains(name) => Some(name.clone()),
+            IrExpr::Member { object, .. } => match object.as_ref() {
+                IrExpr::Ident(name) if fn_scope.local_bindings.contains(name) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        },
+        IrExpr::Ident(name) if fn_scope.local_addr_aliases.contains(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+fn visit_stmt(
+    stmt: &IrStmt,
+    scope: &str,
+    fn_scope: &mut FunctionScope,
+    summary: &mut OwnershipSummary,
+) {
     match stmt {
-        IrStmt::Block(stmts) => stmts.iter().for_each(|s| visit_stmt(s, scope, summary)),
+        IrStmt::Block(stmts) => stmts
+            .iter()
+            .for_each(|s| visit_stmt(s, scope, fn_scope, summary)),
         IrStmt::VarDecl { name, ty, init, span } => {
+            fn_scope.local_bindings.insert(name.clone());
             if ty.pointer_depth > 0 {
                 summary.raw_pointer_symbols.push(RawPointerFinding {
                     symbol: format!("{scope}::{name}"),
@@ -99,20 +140,45 @@ fn visit_stmt(stmt: &IrStmt, scope: &str, summary: &mut OwnershipSummary) {
                 });
             }
             if let Some(e) = init {
+                if local_addr_target(e, fn_scope).is_some() {
+                    fn_scope.local_addr_aliases.insert(name.clone());
+                }
                 visit_expr(e, summary);
             }
         }
-        IrStmt::Return(Some(e)) | IrStmt::Expr(e) => visit_expr(e, summary),
+        IrStmt::Return(Some(e)) => {
+            if let Some(target) = local_addr_target(e, fn_scope) {
+                summary.escape_findings.push(EscapeFinding {
+                    symbol: format!("{scope}::{target}"),
+                    reason: "Returning address or reference to a stack-local binding creates a dangling borrow in Rust.".into(),
+                    span: None,
+                });
+            }
+            visit_expr(e, summary);
+        }
+        IrStmt::Expr(e) => visit_expr(e, summary),
         IrStmt::If { cond, then_branch, else_branch } => {
             visit_expr(cond, summary);
-            visit_stmt(then_branch, scope, summary);
+            visit_stmt(then_branch, scope, fn_scope, summary);
             if let Some(el) = else_branch {
-                visit_stmt(el, scope, summary);
+                visit_stmt(el, scope, fn_scope, summary);
             }
         }
         IrStmt::While { cond, body } => {
             visit_expr(cond, summary);
-            visit_stmt(body, scope, summary);
+            visit_stmt(body, scope, fn_scope, summary);
+        }
+        IrStmt::For { init, cond, step, body } => {
+            if let Some(i) = init {
+                visit_stmt(i, scope, fn_scope, summary);
+            }
+            if let Some(c) = cond {
+                visit_expr(c, summary);
+            }
+            visit_stmt(body, scope, fn_scope, summary);
+            if let Some(st) = step {
+                visit_expr(st, summary);
+            }
         }
         IrStmt::Return(None) | IrStmt::Break | IrStmt::Continue | IrStmt::Unsupported { .. } => {}
     }

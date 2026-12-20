@@ -39,6 +39,7 @@ No AI SDKs, LLM APIs, or cloud inference services are listed in `package.json` o
 
 ## Honesty & Supported Scope
 
-- Strict Mode fails closed on **any** error, unsupported feature, raw pointer, or skipped parser token.
+- See `SAFETY_CONTRACT.md` for exact `strict`, `safe`, and `compat` mode guarantees and explicit non-guarantees.
+- Strict Mode fails closed on **any** error, unsupported feature, raw pointer, local escape (native analyzer), or skipped parser token.
 - Differential equivalence verdicts state **"Equivalent for supplied test inputs"** — never formal whole-program equivalence.
 - Native Rust and Clang LibTooling builds run locally or in GitHub Actions CI when `rustc`/`cargo`/`clang++` are installed.

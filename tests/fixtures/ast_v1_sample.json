@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "1.0",
+  "producer": "cpp2rust-clang-bridge/0.1.0",
+  "targetTriple": "x86_64-unknown-linux-gnu",
+  "workingDirectory": ".",
+  "arguments": ["-std=c++20", "src/sum.cpp"],
+  "diagnostics": [],
+  "translationUnits": [
+    {
+      "sourceFile": "src/sum.cpp",
+      "declarations": [
+        {
+          "kind": "record",
+          "name": "Accumulator",
+          "isClass": false,
+          "span": { "file": "src/sum.cpp", "line": 1, "column": 1, "endLine": 4, "endColumn": 2 },
+          "fields": [
+            {
+              "name": "total",
+              "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false },
+              "isPublic": true,
+              "isConst": false,
+              "span": { "file": "src/sum.cpp", "line": 2, "column": 3 }
+            }
+          ],
+          "methods": []
+        },
+        {
+          "kind": "function",
+          "name": "sum_to",
+          "returnType": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false },
+          "params": [
+            {
+              "name": "n",
+              "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false },
+              "span": { "file": "src/sum.cpp", "line": 6, "column": 12 }
+            }
+          ],
+          "body": {
+            "kind": "block",
+            "stmts": [
+              {
+                "kind": "varDecl",
+                "name": "acc",
+                "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false },
+                "init": { "kind": "intLiteral", "text": "0" }
+              },
+              {
+                "kind": "for",
+                "forInit": {
+                  "kind": "varDecl",
+                  "name": "i",
+                  "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false },
+                  "init": { "kind": "intLiteral", "text": "0" }
+                },
+                "cond": {
+                  "kind": "binary",
+                  "op": "<",
+                  "left": { "kind": "ident", "text": "i" },
+                  "right": { "kind": "ident", "text": "n" }
+                },
+                "forStep": {
+                  "kind": "unary",
+                  "op": "++",
+                  "operand": { "kind": "ident", "text": "i" }
+                },
+                "body": {
+                  "kind": "block",
+                  "stmts": [
+                    {
+                      "kind": "expr",
+                      "expr": {
+                        "kind": "binary",
+                        "op": "+=",
+                        "left": { "kind": "ident", "text": "acc" },
+                        "right": { "kind": "ident", "text": "i" }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "kind": "return",
+                "expr": { "kind": "ident", "text": "acc" }
+              }
+            ]
+          },
+          "span": { "file": "src/sum.cpp", "line": 6, "column": 1 }
+        }
+      ]
+    }
+  ]
+}

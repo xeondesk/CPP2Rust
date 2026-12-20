@@ -208,6 +208,20 @@ static llvm::json::Object serializeStmt(const ASTContext& ctx, const Stmt* stmt)
     out["body"] = serializeStmt(ctx, ws->getBody());
     return out;
   }
+  if (const auto* fs = dyn_cast<ForStmt>(stmt)) {
+    out["kind"] = "for";
+    if (fs->getInit()) {
+      out["forInit"] = serializeStmt(ctx, fs->getInit());
+    }
+    if (fs->getCond()) {
+      out["cond"] = serializeExpr(ctx, fs->getCond());
+    }
+    if (fs->getInc()) {
+      out["forStep"] = serializeExpr(ctx, fs->getInc());
+    }
+    out["body"] = serializeStmt(ctx, fs->getBody());
+    return out;
+  }
   if (isa<BreakStmt>(stmt)) {
     out["kind"] = "break";
     return out;

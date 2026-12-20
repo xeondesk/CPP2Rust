@@ -214,3 +214,122 @@ test('golden fixture math_pair.cpp matches checked-in Rust snapshot', () => {
   assert.ok(libRs);
   assert.equal(libRs.content.trim(), expected);
 });
+
+test('golden fixture control_flow.cpp matches checked-in Rust snapshot', () => {
+  const fixtureDir = path.resolve(process.cwd(), 'tests/fixtures');
+  const cpp = fs.readFileSync(path.join(fixtureDir, 'control_flow.cpp'), 'utf8');
+  const expected = fs.readFileSync(path.join(fixtureDir, 'control_flow.expected.rs'), 'utf8').trim();
+  const report = runCpp2RustPipeline([{ path: 'control_flow.cpp', content: cpp }], {
+    ...baseOpts,
+    mode: 'strict',
+  });
+  assert.equal(report.blockedByStrictMode, false);
+  assert.equal(report.overallStatus, 'SUCCESS');
+  const libRs = report.generatedFiles.find((f) => f.path === 'src/lib.rs');
+  assert.ok(libRs);
+  assert.equal(libRs.content.trim(), expected);
+});
+
+test('Strict Mode blocks goto labels and raw pointer dereferences', () => {
+  const gotoCode = [{ path: 'jump.cpp', content: 'int f(int x) { if (x) goto done; return 1; done: return 0; }' }];
+  const gotoReport = runCpp2RustPipeline(gotoCode, { ...baseOpts, mode: 'strict' });
+  assert.equal(gotoReport.blockedByStrictMode, true);
+  assert.equal(gotoReport.generatedFiles.length, 0);
+
+  const ptrCode = [{ path: 'ptr.cpp', content: 'int deref(int* p) { return *p; }' }];
+  const ptrReport = runCpp2RustPipeline(ptrCode, { ...baseOpts, mode: 'strict' });
+  assert.equal(ptrReport.blockedByStrictMode, true);
+  assert.equal(ptrReport.generatedFiles.length, 0);
+});
+
+test('tests/fixtures/ast_v1_sample.json conforms to native/schemas/clang_ast_v1.schema.json contract', () => {
+  const schema = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'native/schemas/clang_ast_v1.schema.json'), 'utf8')
+  );
+  const sample = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'tests/fixtures/ast_v1_sample.json'), 'utf8')
+  );
+
+  for (const req of schema.required as string[]) {
+    assert.ok(req in sample, `missing required root key: ${req}`);
+  }
+  assert.equal(sample.schemaVersion, schema.properties.schemaVersion.const);
+
+  const validDeclKinds = new Set<string>(schema.$defs.decl.properties.kind.enum);
+  const validStmtKinds = new Set<string>(schema.$defs.stmt.properties.kind.enum);
+  const validExprKinds = new Set<string>(schema.$defs.expr.properties.kind.enum);
+
+  assert.ok(validStmtKinds.has('for'), 'schema must include for stmt kind');
+  assert.ok('forInit' in schema.$defs.stmt.properties, 'schema must define forInit');
+  assert.ok('forStep' in schema.$defs.stmt.properties, 'schema must define forStep');
+
+  const checkSpan = (span: Record<string, unknown> | undefined) => {
+    if (!span) return;
+    for (const req of schema.$defs.span.required as string[]) {
+      assert.ok(req in span, `missing span.${req}`);
+    }
+    assert.ok(typeof span.line === 'number' && span.line >= 1);
+    assert.ok(typeof span.column === 'number' && span.column >= 1);
+  };
+
+  const checkType = (ty: Record<string, unknown>) => {
+    for (const req of schema.$defs.typeRef.required as string[]) {
+      assert.ok(req in ty, `missing typeRef.${req}`);
+    }
+  };
+
+  const checkExpr = (expr: Record<string, unknown>) => {
+    assert.ok(validExprKinds.has(String(expr.kind)), `invalid expr.kind: ${String(expr.kind)}`);
+    checkSpan(expr.span as Record<string, unknown> | undefined);
+    if (expr.left) checkExpr(expr.left as Record<string, unknown>);
+    if (expr.right) checkExpr(expr.right as Record<string, unknown>);
+    if (expr.operand) checkExpr(expr.operand as Record<string, unknown>);
+    if (expr.callee) checkExpr(expr.callee as Record<string, unknown>);
+    if (Array.isArray(expr.args)) {
+      for (const a of expr.args) checkExpr(a as Record<string, unknown>);
+    }
+  };
+
+  let sawForStmt = false;
+  const checkStmt = (stmt: Record<string, unknown>) => {
+    assert.ok(validStmtKinds.has(String(stmt.kind)), `invalid stmt.kind: ${String(stmt.kind)}`);
+    if (stmt.kind === 'for') sawForStmt = true;
+    checkSpan(stmt.span as Record<string, unknown> | undefined);
+    if (stmt.type) checkType(stmt.type as Record<string, unknown>);
+    if (stmt.init) checkExpr(stmt.init as Record<string, unknown>);
+    if (stmt.forInit) checkStmt(stmt.forInit as Record<string, unknown>);
+    if (stmt.forStep) checkExpr(stmt.forStep as Record<string, unknown>);
+    if (stmt.cond) checkExpr(stmt.cond as Record<string, unknown>);
+    if (stmt.expr) checkExpr(stmt.expr as Record<string, unknown>);
+    if (stmt.body) checkStmt(stmt.body as Record<string, unknown>);
+    if (stmt.thenBranch) checkStmt(stmt.thenBranch as Record<string, unknown>);
+    if (stmt.elseBranch) checkStmt(stmt.elseBranch as Record<string, unknown>);
+    if (Array.isArray(stmt.stmts)) {
+      for (const s of stmt.stmts) checkStmt(s as Record<string, unknown>);
+    }
+  };
+
+  for (const tu of sample.translationUnits as Array<Record<string, unknown>>) {
+    assert.ok(typeof tu.sourceFile === 'string' && tu.sourceFile.length > 0);
+    for (const decl of tu.declarations as Array<Record<string, unknown>>) {
+      assert.ok(validDeclKinds.has(String(decl.kind)), `invalid decl.kind: ${String(decl.kind)}`);
+      checkSpan(decl.span as Record<string, unknown> | undefined);
+      if (decl.returnType) checkType(decl.returnType as Record<string, unknown>);
+      if (Array.isArray(decl.fields)) {
+        for (const f of decl.fields as Array<Record<string, unknown>>) {
+          checkType(f.type as Record<string, unknown>);
+          checkSpan(f.span as Record<string, unknown> | undefined);
+        }
+      }
+      if (Array.isArray(decl.params)) {
+        for (const p of decl.params as Array<Record<string, unknown>>) {
+          checkType(p.type as Record<string, unknown>);
+          checkSpan(p.span as Record<string, unknown> | undefined);
+        }
+      }
+      if (decl.body) checkStmt(decl.body as Record<string, unknown>);
+    }
+  }
+  assert.ok(sawForStmt, 'sample AST should exercise the new for statement node');
+});
+

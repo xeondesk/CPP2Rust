@@ -112,10 +112,12 @@
       "type": "object",
       "required": ["kind"],
       "properties": {
-        "kind": { "enum": ["block", "varDecl", "return", "if", "while", "expr", "break", "continue", "unsupported"] },
+        "kind": { "enum": ["block", "varDecl", "return", "if", "while", "for", "expr", "break", "continue", "unsupported"] },
         "name": { "type": "string" },
         "type": { "$ref": "#/$defs/typeRef" },
         "init": { "$ref": "#/$defs/expr" },
+        "forInit": { "$ref": "#/$defs/stmt" },
+        "forStep": { "$ref": "#/$defs/expr" },
         "expr": { "$ref": "#/$defs/expr" },
         "cond": { "$ref": "#/$defs/expr" },
         "stmts": { "type": "array", "items": { "$ref": "#/$defs/stmt" } },

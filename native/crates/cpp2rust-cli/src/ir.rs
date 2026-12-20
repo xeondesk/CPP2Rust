@@ -64,6 +64,7 @@ pub enum IrStmt {
     Return(Option<IrExpr>),
     If { cond: IrExpr, then_branch: Box<IrStmt>, else_branch: Option<Box<IrStmt>> },
     While { cond: IrExpr, body: Box<IrStmt> },
+    For { init: Option<Box<IrStmt>>, cond: Option<IrExpr>, step: Option<IrExpr>, body: Box<IrStmt> },
     Expr(IrExpr),
     Break,
     Continue,
@@ -266,6 +267,20 @@ fn lower_stmt(stmt: &AstStmt, unsupported: &mut Vec<UnsupportedRecord>) -> IrStm
                     reason: "Missing while condition".into(),
                     span: stmt.span.clone(),
                 }),
+            body: Box::new(
+                stmt.body
+                    .as_ref()
+                    .map(|s| lower_stmt(s, unsupported))
+                    .unwrap_or(IrStmt::Block(vec![])),
+            ),
+        },
+        "for" => IrStmt::For {
+            init: stmt
+                .for_init
+                .as_ref()
+                .map(|s| Box::new(lower_stmt(s, unsupported))),
+            cond: stmt.cond.as_ref().map(|e| lower_expr(e, unsupported)),
+            step: stmt.for_step.as_ref().map(|e| lower_expr(e, unsupported)),
             body: Box::new(
                 stmt.body
                     .as_ref()

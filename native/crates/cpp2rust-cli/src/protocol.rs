@@ -131,6 +131,8 @@ pub struct AstStmt {
     #[serde(rename = "type")]
     pub ty: Option<TypeRef>,
     pub init: Option<AstExpr>,
+    pub for_init: Option<Box<AstStmt>>,
+    pub for_step: Option<AstExpr>,
     pub expr: Option<AstExpr>,
     pub cond: Option<AstExpr>,
     #[serde(default)]

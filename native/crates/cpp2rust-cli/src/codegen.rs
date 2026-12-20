@@ -28,6 +28,7 @@ pub struct ConversionReport {
     pub blocked: bool,
     pub unsupported_count: usize,
     pub raw_pointer_count: usize,
+    pub escape_finding_count: usize,
     pub unsafe_blocks_emitted: usize,
     pub diagnostics: Vec<String>,
 }
@@ -48,9 +49,14 @@ pub fn generate_project(
     for ptr in &ownership.raw_pointer_symbols {
         diagnostics.push(format!("RAW_PTR [{}]: {}", ptr.symbol, ptr.reason));
     }
+    for esc in &ownership.escape_findings {
+        diagnostics.push(format!("ESCAPE [{}]: {}", esc.symbol, esc.reason));
+    }
 
     let blocked = mode == ConversionMode::Strict
-        && (!module.unsupported.is_empty() || !ownership.raw_pointer_symbols.is_empty());
+        && (!module.unsupported.is_empty()
+            || !ownership.raw_pointer_symbols.is_empty()
+            || !ownership.escape_findings.is_empty());
 
     let report = ConversionReport {
         schema_version: SCHEMA_VERSION.into(),
@@ -60,6 +66,7 @@ pub fn generate_project(
         blocked,
         unsupported_count: module.unsupported.len(),
         raw_pointer_count: ownership.raw_pointer_symbols.len(),
+        escape_finding_count: ownership.escape_findings.len(),
         unsafe_blocks_emitted: unsafe_blocks,
         diagnostics,
     };
@@ -333,6 +340,26 @@ fn emit_stmt(
         IrStmt::While { cond, body } => {
             out.push_str(&format!("{pad}while {} {{\n", emit_expr(cond, mode, unsafe_blocks)));
             emit_stmt(body, ownership, mode, target_triple, indent + 1, out, unsafe_blocks);
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        IrStmt::For { init, cond, step, body } => {
+            out.push_str(&format!("{pad}{{\n"));
+            if let Some(i) = init {
+                emit_stmt(i, ownership, mode, target_triple, indent + 1, out, unsafe_blocks);
+            }
+            let cond_src = cond
+                .as_ref()
+                .map(|c| emit_expr(c, mode, unsafe_blocks))
+                .unwrap_or_else(|| "true".into());
+            out.push_str(&format!("{pad}    while {cond_src} {{\n"));
+            emit_stmt(body, ownership, mode, target_triple, indent + 2, out, unsafe_blocks);
+            if let Some(st) = step {
+                out.push_str(&format!(
+                    "{pad}        {};\n",
+                    emit_expr(st, mode, unsafe_blocks)
+                ));
+            }
+            out.push_str(&format!("{pad}    }}\n"));
             out.push_str(&format!("{pad}}}\n"));
         }
         IrStmt::Expr(e) => out.push_str(&format!("{pad}{};\n", emit_expr(e, mode, unsafe_blocks))),

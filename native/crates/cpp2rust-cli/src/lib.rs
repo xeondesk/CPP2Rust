@@ -103,4 +103,86 @@ mod tests {
         let ignored = compare_outputs(0, "ok\n", "warnA", 0, "ok\n", "warnB", StderrPolicy::Ignore);
         assert!(ignored.equivalent_for_inputs);
     }
+
+    #[test]
+    fn lowers_for_loop_without_dropping_step() {
+        let ast = r#"{
+          "schemaVersion": "1.0",
+          "producer": "unit-test",
+          "targetTriple": "x86_64-unknown-linux-gnu",
+          "workingDirectory": ".",
+          "arguments": [],
+          "diagnostics": [],
+          "translationUnits": [{
+            "sourceFile": "src/sum.cpp",
+            "declarations": [{
+              "kind": "function",
+              "name": "sum_to",
+              "returnType": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false },
+              "params": [{ "name": "n", "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false } }],
+              "body": {
+                "kind": "block",
+                "stmts": [
+                  { "kind": "varDecl", "name": "total", "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false }, "init": { "kind": "intLiteral", "text": "0" } },
+                  {
+                    "kind": "for",
+                    "forInit": { "kind": "varDecl", "name": "i", "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false }, "init": { "kind": "intLiteral", "text": "0" } },
+                    "cond": { "kind": "binary", "op": "<", "left": { "kind": "ident", "text": "i" }, "right": { "kind": "ident", "text": "n" } },
+                    "forStep": { "kind": "unary", "op": "++", "operand": { "kind": "ident", "text": "i" } },
+                    "body": { "kind": "block", "stmts": [{ "kind": "expr", "expr": { "kind": "binary", "op": "+=", "left": { "kind": "ident", "text": "total" }, "right": { "kind": "ident", "text": "i" } } }] }
+                  },
+                  { "kind": "return", "expr": { "kind": "ident", "text": "total" } }
+                ]
+              }
+            }]
+          }]
+        }"#;
+        let doc = parse_ast_document(ast).expect("valid AST v1.0");
+        let ir = lower_document(&doc);
+        let ownership = analyze(&ir[0]);
+        assert!(ownership.mutable_bindings.contains("i"));
+        assert!(ownership.mutable_bindings.contains("total"));
+        let (artifacts, report) = generate_project("sum_pkg", "2024", ConversionMode::Strict, &ir[0], &ownership);
+        assert!(!report.blocked);
+        let lib_rs = artifacts.iter().find(|a| a.path == "src/lib.rs").expect("lib.rs");
+        assert!(lib_rs.content.contains("let mut i: i32 = 0;"));
+        assert!(lib_rs.content.contains("while i < n"));
+        assert!(lib_rs.content.contains("i += 1;"));
+    }
+
+    #[test]
+    fn strict_mode_blocks_local_escape_return() {
+        let ast = r#"{
+          "schemaVersion": "1.0",
+          "producer": "unit-test",
+          "targetTriple": "x86_64-unknown-linux-gnu",
+          "workingDirectory": ".",
+          "arguments": [],
+          "diagnostics": [],
+          "translationUnits": [{
+            "sourceFile": "src/dangle.cpp",
+            "declarations": [{
+              "kind": "function",
+              "name": "dangling",
+              "returnType": { "raw": "int&", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": true },
+              "params": [],
+              "body": {
+                "kind": "block",
+                "stmts": [
+                  { "kind": "varDecl", "name": "local_val", "type": { "raw": "int", "base": "int", "isConst": false, "pointerDepth": 0, "isRef": false }, "init": { "kind": "intLiteral", "text": "42" } },
+                  { "kind": "return", "expr": { "kind": "unary", "op": "&", "operand": { "kind": "ident", "text": "local_val" } } }
+                ]
+              }
+            }]
+          }]
+        }"#;
+        let doc = parse_ast_document(ast).expect("valid AST v1.0");
+        let ir = lower_document(&doc);
+        let ownership = analyze(&ir[0]);
+        assert_eq!(ownership.escape_findings.len(), 1);
+        let (artifacts, report) = generate_project("dangle_pkg", "2024", ConversionMode::Strict, &ir[0], &ownership);
+        assert!(report.blocked);
+        assert_eq!(report.escape_finding_count, 1);
+        assert!(artifacts.is_empty());
+    }
 }

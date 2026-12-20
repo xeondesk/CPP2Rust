@@ -17,6 +17,7 @@ interface InspectorPanelProps {
   stdinValue: string;
   onStdinChange: (v: string) => void;
   onRunDifferential: () => void;
+  onNavigateToSpan?: (file: string, line: number, column: number) => void;
 }
 
 export function InspectorPanel({
@@ -31,6 +32,7 @@ export function InspectorPanel({
   stdinValue,
   onStdinChange,
   onRunDifferential,
+  onNavigateToSpan,
 }: InspectorPanelProps) {
   const [tab, setTab] = useState<InspectorTab>('diagnostics');
   const [irMode, setIrMode] = useState<'ir' | 'rust_ast'>('ir');
@@ -118,7 +120,22 @@ export function InspectorPanel({
                       <td className="py-2 pr-4 font-mono text-slate-700 whitespace-nowrap">{d.code}</td>
                       <td className="py-2 pr-4 text-slate-600 whitespace-nowrap">{d.stage}</td>
                       <td className="py-2 pr-4 font-mono text-slate-500 whitespace-nowrap tabular-nums">
-                        {d.span ? `${d.span.file}:${d.span.line}:${d.span.column}` : '—'}
+                        {d.span ? (
+                          onNavigateToSpan ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigateToSpan(d.span!.file, d.span!.line, d.span!.column)}
+                              className="text-[#c2410c] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2410c]/40 rounded"
+                              title={`Jump to ${d.span.file}:${d.span.line}:${d.span.column}`}
+                            >
+                              {`${d.span.file}:${d.span.line}:${d.span.column}`}
+                            </button>
+                          ) : (
+                            `${d.span.file}:${d.span.line}:${d.span.column}`
+                          )
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="py-2 text-slate-800">
                         <div>{d.message}</div>
@@ -153,7 +170,17 @@ export function InspectorPanel({
                         <tr key={u.id}>
                           <td className="py-2 pr-4 font-mono text-amber-800 whitespace-nowrap">{u.construct}</td>
                           <td className="py-2 pr-4 font-mono text-slate-500 whitespace-nowrap tabular-nums">
-                            {u.file}:{u.line}:{u.column}
+                            {onNavigateToSpan ? (
+                              <button
+                                type="button"
+                                onClick={() => onNavigateToSpan(u.file, u.line, u.column)}
+                                className="text-[#c2410c] hover:underline rounded"
+                              >
+                                {u.file}:{u.line}:{u.column}
+                              </button>
+                            ) : (
+                              `${u.file}:${u.line}:${u.column}`
+                            )}
                           </td>
                           <td className="py-2 text-slate-700">{u.justification}</td>
                         </tr>
